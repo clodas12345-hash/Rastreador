@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Vehicle } from '../types';
+import { Capacitor } from '@capacitor/core';
 import { 
   Sparkles, Radio, CheckCircle2, AlertTriangle, RefreshCw, 
   Cpu, Zap, Copy, Check, Battery, Satellite, Gauge, ShieldCheck,
-  Send, HelpCircle, Activity, ChevronRight, MessageSquare
+  Send, HelpCircle, Activity, ChevronRight, MessageSquare, ShieldAlert
 } from 'lucide-react';
 
 interface FlespiDiagnosticoIaProps {
@@ -43,6 +44,7 @@ export default function FlespiDiagnosticoIa({ vehicles, showToast, triggerDualDi
 
   // Query live channel and devices from Flespi API
   const fetchFlespiHealth = async () => {
+    if (!Capacitor.isNativePlatform()) return;
     setLoadingFlespi(true);
     try {
       const res = await fetch('https://flespi.io/gw/devices/all', {
@@ -178,6 +180,15 @@ Forneça:
             </p>
           </div>
         </div>
+
+        {!Capacitor.isNativePlatform() && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-3 text-amber-900">
+            <ShieldAlert className="w-6 h-6 text-amber-600 shrink-0" />
+            <div className="text-xs font-semibold">
+              <span className="font-bold">Preview 100% Offline:</span> A conexão com a nuvem e a telemetria Flespi estão desativadas no navegador por segurança. O aplicativo móvel nativo (APK) permanece conectado à nuvem em tempo real.
+            </div>
+          </div>
+        )}
 
         <div className="flex items-center gap-2">
           <button

@@ -384,6 +384,7 @@ export function parseFlespiDeviceData(devMessages: any[], previousVehicle?: Part
 }
 
 const fetchFlespiLocation = async (imei: string, previousVehicle?: Partial<Vehicle>) => {
+  if (!Capacitor.isNativePlatform()) return null;
   try {
     const recentQuery = encodeURIComponent(JSON.stringify({ count: 40, reverse: true }));
     const response = await fetch(`https://flespi.io/gw/devices/all/messages?data=${recentQuery}`, {
@@ -477,6 +478,9 @@ export const generateFallbackRoutePoints = (fromTimestamp: number, toTimestamp: 
 };
 
 export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, toTimestamp: number, deepScan: boolean = false): Promise<RoutePoint[] | null> => {
+  if (!Capacitor.isNativePlatform()) {
+    return generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+  }
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
@@ -2849,6 +2853,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
     };
 
     const fetchRealTimeFlespi = async () => {
+      if (!Capacitor.isNativePlatform()) return;
       if (isPublicView && linkAccessRef.current !== 'allowed') return;
       try {
         const response = await fetch(`https://flespi.io/gw/devices/all/telemetry/position.latitude,position.longitude,position.speed,position.direction,position.satellites,position.hdop,vehicle.mileage,can.vehicle.mileage,can.odometer,position.mileage,total.mileage,engine.ignition.status,ignition.status,vehicle.ignition.status,can.engine.ignition.status,engine.ignition.on,io.ignition,input.ignition,io.acc,acc.status,din.1,din.2,acc,input.1,input.2,io.1,io.2,ignition,engine.status,ident,timestamp,server.timestamp,battery.level,battery.voltage,external.powersource.voltage,power.voltage,external.powersource.status,alarm.code,event.code,alarm.acc.status,alarm.type`, {
@@ -2857,8 +2862,12 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
         const data = await response.json();
         
         if (data && data.errors) {
+          const errReason = data.errors[0]?.reason || '';
+          if (errReason.includes('limit of REST traffic') || data.errors[0]?.code === 5) {
+            return;
+          }
           console.error("Flespi API Error:", data.errors);
-          setFlespiError(`Falha de Conexão Flespi: ${data.errors[0]?.reason || 'Erro desconhecido'}`);
+          setFlespiError(`Falha de Conexão Flespi: ${errReason || 'Erro desconhecido'}`);
           return;
         } else if (flespiError) {
           setFlespiError(null);
@@ -3393,11 +3402,12 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
       }
     };
 
-    // Cache histórico pré-meia-noite por veículo para não repetir download em cada ciclo
+    let lastFullOdometerSyncMs = 0;
     const odometerPriorKmCache = new Map<string, number>();
 
     // Sincroniza nome real e calcula KM diário e Hodômetro real diretamente das mensagens GPS do Flespi
     const syncFlespiDevicesAndOdometer = async () => {
+      if (!Capacitor.isNativePlatform()) return;
       try {
         const res = await fetch(`https://flespi.io/gw/devices/all`, {
           headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` }
@@ -3405,14 +3415,43 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
         const dData = await res.json();
         if (!dData?.result || !Array.isArray(dData.result)) return;
 
+        // Sync names always
+        const currentList = vehiclesRef.current;
+        setVehicles(prev => {
+          let nameChanged = false;
+          const updated = prev.map(v => {
+            const trackerClean = String(v.trackerNumber || '').trim();
+            const matched = dData.result.find((d: any) =>
+              (d.configuration?.ident && String(d.configuration.ident).trim() === trackerClean) ||
+              (d.id && String(d.id).trim() === trackerClean)
+            );
+            if (matched && matched.name && typeof matched.name === 'string' && matched.name.trim() !== '' && matched.name.trim() !== v.name) {
+              nameChanged = true;
+              return { ...v, name: matched.name.trim() };
+            }
+            return v;
+          });
+          if (nameChanged) {
+            try { localStorage.setItem('app_vehicles_cache', JSON.stringify(updated)); } catch {}
+            return updated;
+          }
+          return prev;
+        });
+
+        // Throttle heavy message queries to once every 5 minutes (300000ms) to prevent rate limits
+        const nowWall = Date.now();
+        if (nowWall - lastFullOdometerSyncMs < 300000) {
+          return;
+        }
+        lastFullOdometerSyncMs = nowWall;
+
         const nowD = new Date();
         const todayStartTs = Math.floor(new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate(), 0, 0, 0).getTime() / 1000);
-        const nowSec = Math.floor(Date.now() / 1000);
+        const nowSec = Math.floor(nowWall / 1000);
         const todayKey = getLocalTodayKey();
         const minFields = 'timestamp,position.latitude,position.longitude,position.valid';
 
-        const currentList = vehiclesRef.current;
-        const computedByVehicleId = new Map<string, { dailyMileage?: number; totalMileage?: number; matchedName?: string }>();
+        const computedByVehicleId = new Map<string, { dailyMileage?: number; totalMileage?: number }>();
 
         for (const v of currentList) {
           const trackerClean = String(v.trackerNumber || '').trim();
@@ -3422,10 +3461,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
           );
           if (!matched) continue;
 
-          const updateEntry: { dailyMileage?: number; totalMileage?: number; matchedName?: string } = {};
-          if (matched.name && typeof matched.name === 'string' && matched.name.trim() !== '' && matched.name.trim() !== v.name) {
-            updateEntry.matchedName = matched.name.trim();
-          }
+          const updateEntry: { dailyMileage?: number; totalMileage?: number } = {};
 
           // 1. Buscar mensagens GPS de hoje (desde 00:00 local) para KM Diário real
           try {
@@ -3481,7 +3517,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
             }
           } catch {}
 
-          if (updateEntry.matchedName || updateEntry.dailyMileage !== undefined || updateEntry.totalMileage !== undefined) {
+          if (updateEntry.dailyMileage !== undefined || updateEntry.totalMileage !== undefined) {
             computedByVehicleId.set(v.id, updateEntry);
           }
         }
@@ -3492,7 +3528,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
             const updated = prev.map(v => {
               const info = computedByVehicleId.get(v.id);
               if (!info) return v;
-              const nextName = info.matchedName || v.name;
+              const nextName = v.name;
               const nextDaily = info.dailyMileage !== undefined ? info.dailyMileage : v.dailyMileage;
               const nextTotal = info.totalMileage !== undefined ? info.totalMileage : v.totalMileage;
               if (nextName !== v.name || nextDaily !== v.dailyMileage || nextTotal !== v.totalMileage) {
@@ -3526,15 +3562,15 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
     fetchRealTimeFlespi();
     syncFlespiDevicesAndOdometer();
 
-    // Poll every 3 seconds for real-time live telemetry
+    // Poll every 6 seconds for real-time live telemetry (rate-limit safe)
     const fastInterval = setInterval(() => {
       fetchRealTimeFlespi();
-    }, 3000);
+    }, 6000);
 
-    // Reconcile Flespi device names & exact GPS odometer every 60 seconds
+    // Reconcile Flespi device names & exact GPS odometer every 3 minutes (180000ms)
     const odometerInterval = setInterval(() => {
       syncFlespiDevicesAndOdometer();
-    }, 60000);
+    }, 180000);
 
     // Instant refresh when user returns to or unlocks the app
     let appStateHandle: any = null;
