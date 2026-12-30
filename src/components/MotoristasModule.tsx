@@ -6,7 +6,9 @@ import {
   Plus, Trash2, Edit3, Star, Zap, Gauge, Search,
   CheckCircle2, Car, Sparkles, Sliders, BatteryCharging, X, RefreshCw, Loader2
 } from 'lucide-react';
-import { googleProvider, signInWithPopup, auth } from '../lib/firebase';
+import { collection, doc } from 'firebase/firestore';
+import { safeOnSnapshot, safeSetDoc, safeDeleteDoc } from '../utils/firestoreWrapper';
+import { db, cleanFirestoreData, isFirestoreEnabled, googleProvider, signInWithPopup, auth } from '../lib/firebase';
 import { fetchGoogleContacts, GoogleContact } from '../utils/googleContacts';
 import {
   analyzeRouteTelemetry,
@@ -33,7 +35,7 @@ interface Driver30DayMetrics {
   updatedAt: number;
 }
 
-const METRICS_CACHE_KEY = 'gkd_driver_30d_metrics_v2';
+const METRICS_CACHE_KEY = 'gkd_driver_30d_metrics_v3';
 const METRICS_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min
 
 interface MotoristasModuleProps {
@@ -129,11 +131,60 @@ export default function MotoristasModule({
     } catch {}
   }, [metricsByDriver]);
 
+  const driversMigratedRef = useRef(false);
+
   useEffect(() => {
     try {
       localStorage.setItem(DRIVERS_STORAGE_KEY, JSON.stringify(drivers));
     } catch {}
   }, [drivers]);
+
+  // Firestore real-time sync (active only on native APK; preview stays 100% offline)
+  useEffect(() => {
+    if (!isFirestoreEnabled) return;
+    const unsubscribe = safeOnSnapshot(
+      collection(db, 'drivers'),
+      (snapshot) => {
+        const cloudList: Driver[] = snapshot.docs
+          .map((docSnap: any) => ({ id: docSnap.id, ...docSnap.data() } as Driver))
+          .filter((d: Driver) => {
+            const nameLower = (d.name || '').toLowerCase();
+            return !(
+              d.id === 'driver-1' ||
+              d.id === 'driver-2' ||
+              nameLower.includes('carlos eduardo') ||
+              nameLower.includes('roberto alencar') ||
+              nameLower.includes('william')
+            );
+          });
+
+        if (cloudList.length > 0) {
+          driversMigratedRef.current = true;
+          setDrivers(cloudList);
+        } else if (!driversMigratedRef.current) {
+          driversMigratedRef.current = true;
+          // Migrate any existing real local drivers to Firestore once
+          try {
+            const raw = localStorage.getItem(DRIVERS_STORAGE_KEY);
+            if (raw) {
+              const localList = JSON.parse(raw);
+              if (Array.isArray(localList) && localList.length > 0) {
+                localList.forEach((d: Driver) => {
+                  if (d && d.id && d.name) {
+                    safeSetDoc(doc(db, 'drivers', d.id), cleanFirestoreData(d), { merge: true }).catch(() => {});
+                  }
+                });
+              }
+            }
+          } catch {}
+        }
+      },
+      (error) => {
+        console.warn('Drivers Firestore sync warning:', error);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
 
   // Hidrata imediatamente com qualquer relatório real já gerado no módulo Histórico
   useEffect(() => {
@@ -173,13 +224,17 @@ export default function MotoristasModule({
   }, [drivers, vehicles]);
 
   const syncDrivers30DayTelemetry = useCallback(async (forceRefresh = false) => {
-    if (!Capacitor.isNativePlatform() || !fetchFlespiHistory) return;
+    if (!fetchFlespiHistory) return;
     if (drivers.length === 0) return;
 
     setIsSyncingMetrics(true);
     const nowMs = Date.now();
     const toTs = Math.floor(nowMs / 1000);
-    const thirtyDaysAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
+    // Mesmo critério do botão "Últimos 30 dias" do Histórico: início às 00:00 de (hoje - 29 dias)
+    const startCal = new Date(nowMs);
+    startCal.setHours(0, 0, 0, 0);
+    startCal.setDate(startCal.getDate() - 29);
+    const thirtyDaysAgoMs = startCal.getTime();
     const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
     let updatedCount = 0;
 
@@ -386,7 +441,7 @@ export default function MotoristasModule({
   }, [drivers, vehicles, fetchFlespiHistory, showToast]);
 
   useEffect(() => {
-    if (Capacitor.isNativePlatform() && fetchFlespiHistory && drivers.length > 0) {
+    if (fetchFlespiHistory && drivers.length > 0) {
       syncDrivers30DayTelemetry(false);
     }
     // Executa quando motoristas/veículos carregam
@@ -471,11 +526,27 @@ export default function MotoristasModule({
       return next;
     });
 
-    if (showToast) showToast(`✅ Motorista "${newDriver.name}" salvo com sucesso!`);
+    if (isFirestoreEnabled) {
+      safeSetDoc(doc(db, 'drivers', newDriver.id), cleanFirestoreData(newDriver), { merge: true }).catch((err) => {
+        console.error('Erro ao salvar motorista na nuvem:', err);
+      });
+    }
+
+    if (showToast) {
+      showToast(
+        isFirestoreEnabled
+          ? `✅ Motorista "${newDriver.name}" salvo na nuvem!`
+          : `✅ Motorista "${newDriver.name}" salvo localmente (preview offline).`
+      );
+    }
     setShowAddModal(false);
   };
 
   const handleGoogleContactsImport = async () => {
+    if (!Capacitor.isNativePlatform()) {
+      if (showToast) showToast('ℹ️ Importação do Google Contacts desativada no preview (disponível apenas no APK).');
+      return;
+    }
     setIsFetchingGoogle(true);
     try {
       const result = await signInWithPopup(auth, googleProvider);
@@ -522,7 +593,18 @@ export default function MotoristasModule({
         } catch {}
         return next;
       });
-      if (showToast) showToast('🗑️ Cadastro do motorista removido.');
+      if (isFirestoreEnabled) {
+        safeDeleteDoc(doc(db, 'drivers', driverId)).catch((err) => {
+          console.error('Erro ao excluir motorista na nuvem:', err);
+        });
+      }
+      if (showToast) {
+        showToast(
+          isFirestoreEnabled
+            ? '🗑️ Cadastro do motorista removido da nuvem.'
+            : '🗑️ Cadastro do motorista removido localmente (preview offline).'
+        );
+      }
     }
   };
 
@@ -577,7 +659,7 @@ export default function MotoristasModule({
           </div>
 
           <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
-            {Capacitor.isNativePlatform() && (
+            {fetchFlespiHistory && (
               <button
                 onClick={() => syncDrivers30DayTelemetry(true)}
                 disabled={isSyncingMetrics}
@@ -601,7 +683,7 @@ export default function MotoristasModule({
           <div className="mb-5 bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex items-start gap-2.5 text-amber-900 text-xs font-medium">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <span>
-              <strong>Preview offline:</strong> a consulta ao histórico real de 30 dias e aos limites reais das vias (OpenStreetMap) funciona no aplicativo instalado (APK), sem dados fictícios no navegador.
+              <strong>Preview conectado somente ao Flespi:</strong> o histórico real de 30 dias vem diretamente da Flespi ao vivo. A nuvem (Firestore) e a consulta de limites de vias (OpenStreetMap) permanecem desativadas no navegador e funcionam apenas no APK.
             </span>
           </div>
         )}
@@ -823,19 +905,36 @@ export default function MotoristasModule({
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-gray-100 mt-3 flex items-center justify-between gap-2 text-[11px] text-gray-500 flex-wrap">
-                  <span>📞 {driver.phoneNumber || 'Sem telefone'}</span>
-                  <div className="flex items-center gap-3 font-mono font-bold text-gray-700">
-                    <span title={hasMetrics ? 'Tempo ocioso no período' : 'Velocidade atual do veículo'}>
-                      {hasMetrics ? `⏱ ${idleLabel}` : `⚡ ${idleLabel}`}
-                    </span>
-                    <span>
-                      {hasMetrics
-                        ? `${totalKm.toLocaleString('pt-BR')} km`
-                        : `${totalKm.toLocaleString('pt-BR')} km hoje`}
-                    </span>
+                {hasMetrics ? (
+                  <div className="pt-3 border-t border-gray-100 mt-3 space-y-2">
+                    <div className="grid grid-cols-3 gap-1.5 text-center">
+                      <div className="bg-emerald-50/70 rounded-lg py-1.5 px-1 border border-emerald-100">
+                        <span className="text-[9px] text-emerald-700 font-bold uppercase block leading-tight">Rodando</span>
+                        <span className="text-[11px] font-black text-emerald-900 font-mono">{formatIdleHours(metrics.movingTimeMs)}</span>
+                      </div>
+                      <div className="bg-amber-50/70 rounded-lg py-1.5 px-1 border border-amber-100">
+                        <span className="text-[9px] text-amber-700 font-bold uppercase block leading-tight">Ocioso</span>
+                        <span className="text-[11px] font-black text-amber-900 font-mono">{idleLabel}</span>
+                      </div>
+                      <div className="bg-blue-50/70 rounded-lg py-1.5 px-1 border border-blue-100">
+                        <span className="text-[9px] text-blue-700 font-bold uppercase block leading-tight">Distância</span>
+                        <span className="text-[11px] font-black text-blue-900 font-mono">{totalKm.toLocaleString('pt-BR')} km</span>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-gray-500 flex items-center justify-between">
+                      <span>📞 {driver.phoneNumber || 'Sem telefone'}</span>
+                      <span className="text-[10px] font-mono text-gray-400">{metrics.periodLabel}</span>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="pt-3 border-t border-gray-100 mt-3 flex items-center justify-between gap-2 text-[11px] text-gray-500 flex-wrap">
+                    <span>📞 {driver.phoneNumber || 'Sem telefone'}</span>
+                    <div className="flex items-center gap-3 font-mono font-bold text-gray-700">
+                      <span title="Velocidade atual do veículo">⚡ {idleLabel}</span>
+                      <span>{totalKm.toLocaleString('pt-BR')} km hoje</span>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -933,7 +1032,13 @@ export default function MotoristasModule({
                               }
                             }
                           } else {
-                            if (showToast) showToast('⚠️ Agenda local não suportada. Use "Importar Google".');
+                            if (showToast) {
+                              showToast(
+                                Capacitor.isNativePlatform()
+                                  ? '⚠️ Agenda local não suportada. Use "Importar Google".'
+                                  : '⚠️ Agenda local não suportada neste navegador (no preview, digite o número manualmente).'
+                              );
+                            }
                           }
                         }}
                         className="text-[10px] text-blue-600 hover:text-blue-800 font-black px-2 py-1 bg-blue-50 rounded-lg transition-colors border border-blue-100 active:scale-95"
@@ -943,12 +1048,16 @@ export default function MotoristasModule({
                       </button>
                       <button
                         type="button"
-                        disabled={isFetchingGoogle}
+                        disabled={isFetchingGoogle || !Capacitor.isNativePlatform()}
                         onClick={handleGoogleContactsImport}
-                        className="text-[10px] text-indigo-600 hover:text-indigo-800 font-black px-2 py-1 bg-indigo-50 rounded-lg transition-colors border border-indigo-100 active:scale-95 disabled:opacity-50"
-                        title="Importar do Google Contacts"
+                        className="text-[10px] text-indigo-600 hover:text-indigo-800 font-black px-2 py-1 bg-indigo-50 rounded-lg transition-colors border border-indigo-100 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                        title={
+                          Capacitor.isNativePlatform()
+                            ? 'Importar do Google Contacts'
+                            : 'Google Contacts desativado no preview (disponível apenas no APK)'
+                        }
                       >
-                        {isFetchingGoogle ? '⏳...' : '☁️ Google'}
+                        {isFetchingGoogle ? '⏳...' : Capacitor.isNativePlatform() ? '☁️ Google' : '☁️ Google (APK)'}
                       </button>
                     </div>
                   </label>

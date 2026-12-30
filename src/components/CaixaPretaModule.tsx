@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { collection, doc } from 'firebase/firestore';
 import { safeOnSnapshot, safeDeleteDoc } from '../utils/firestoreWrapper';
-import { db } from '../lib/firebase';
+import { db, isFirestoreEnabled } from '../lib/firebase';
 
 export interface CrashEvent {
   id: string;
@@ -125,52 +125,63 @@ export default function CaixaPretaModule({
         {/* Status do Sistema: Nenhum Sinistro Detectado */}
         {events.length === 0 ? (
           <div className="space-y-6">
-            <div className="bg-gradient-to-r from-emerald-950 via-slate-900 to-slate-900 text-white p-6 sm:p-8 rounded-3xl shadow-xl border border-emerald-800/40 relative overflow-hidden">
+            {!isFirestoreEnabled && (
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-3 text-amber-900 text-xs font-medium">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                <span>
+                  <strong>Preview conectado somente ao Flespi:</strong> os registros históricos de colisões salvos na nuvem (Firestore) ficam desativados no navegador e sincronizam apenas no APK. Abaixo exibimos somente o status real atual dos rastreadores via Flespi.
+                </span>
+              </div>
+            )}
+
+            <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-indigo-950 text-white p-6 sm:p-8 rounded-3xl shadow-xl border border-slate-700/60 relative overflow-hidden">
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-700/60 pb-5 mb-5">
                 <div className="flex items-center gap-3">
-                  <div className="p-3.5 bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-2xl">
+                  <div className="p-3.5 bg-slate-800 text-slate-200 border border-slate-700 rounded-2xl">
                     <ShieldCheck className="w-8 h-8" />
                   </div>
                   <div>
-                    <span className="text-xs font-bold uppercase tracking-widest text-emerald-400 bg-emerald-500/10 px-3 py-0.5 rounded-full border border-emerald-500/30 inline-block mb-1">
-                      🟢 SISTEMA DE MONITORAMENTO ATIVO
+                    <span className="text-xs font-bold uppercase tracking-widest text-slate-300 bg-slate-800 px-3 py-0.5 rounded-full border border-slate-700 inline-block mb-1">
+                      {isFirestoreEnabled ? 'MONITORAMENTO DE EVENTOS' : 'PREVIEW • SEM HISTÓRICO DA NUVEM'}
                     </span>
                     <h2 className="text-xl sm:text-2xl font-black text-white">
-                      Nenhum Sinistro ou Impacto Crítico Registrado
+                      Nenhum Evento de Impacto Registrado
                     </h2>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Acelerômetro G-Force, sensor de choque e giroscópio operando com valores normais (&lt; 0.3g).
+                      {isFirestoreEnabled
+                        ? 'Nenhum sinistro gravado no Firestore até o momento. Os rastreadores Coban/TK303G enviam apenas telemetria GPS/ignição/energia padrão via Flespi.'
+                        : 'Sem consulta à nuvem (Firestore) no preview. Veja abaixo o status real atual de conexão e velocidade de cada veículo no Flespi.'}
                     </p>
                   </div>
                 </div>
 
                 <div className="text-right shrink-0">
-                  <span className="text-[10px] text-slate-400 font-bold uppercase block">Status da Frota</span>
-                  <span className="text-sm font-black font-mono text-emerald-400 bg-emerald-950/60 border border-emerald-700/50 px-3 py-1.5 rounded-xl inline-block mt-1">
-                    100% SEGURO
+                  <span className="text-[10px] text-slate-400 font-bold uppercase block">Eventos Gravados</span>
+                  <span className="text-sm font-black font-mono text-slate-200 bg-slate-800 border border-slate-700 px-3 py-1.5 rounded-xl inline-block mt-1">
+                    {isFirestoreEnabled ? '0 sinistros' : 'Nuvem Off no Preview'}
                   </span>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700">
-                  <span className="text-[10px] text-emerald-400 font-bold uppercase block mb-1">Detecção Automática</span>
+                  <span className="text-[10px] text-emerald-400 font-bold uppercase block mb-1">Registro de Sinistros</span>
                   <p className="text-xs text-slate-300">
-                    O módulo de Caixa Preta grava pacotes em buffer contínuo. Em caso de desaceleração severa (&gt; 1.2g), o relatório pericial segundo a segundo é gerado instantaneamente.
+                    Eventos de colisão aparecem aqui apenas quando gravados na coleção de sinistros no Firestore, sem valores simulados.
                   </p>
                 </div>
 
                 <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700">
-                  <span className="text-[10px] text-blue-400 font-bold uppercase block mb-1">Dados Periciais Preservados</span>
+                  <span className="text-[10px] text-blue-400 font-bold uppercase block mb-1">Telemetria Real Flespi</span>
                   <p className="text-xs text-slate-300">
-                    Registros capturam -10s antes até +10s após colisão: velocidade precisa do impacto, força G triaxial, tensão de bateria e coordenadas exatas.
+                    Velocidade, bateria, ignição e coordenadas exibidas na lista abaixo vêm diretamente dos pacotes reais recebidos via Flespi.
                   </p>
                 </div>
 
                 <div className="bg-slate-800/70 p-4 rounded-2xl border border-slate-700">
-                  <span className="text-[10px] text-purple-400 font-bold uppercase block mb-1">Validade Jurídica</span>
+                  <span className="text-[10px] text-purple-400 font-bold uppercase block mb-1">Sensor G-Force / Choque</span>
                   <p className="text-xs text-slate-300">
-                    Telemetria protegida e assinada por timestamp com laudo pericial pronto para impressão e comprovação junto a seguradoras e autoridades.
+                    Só é exibido quando o hardware do rastreador envia esse parâmetro explicitamente; caso contrário permanece marcado como N/D.
                   </p>
                 </div>
               </div>
@@ -180,37 +191,44 @@ export default function CaixaPretaModule({
             <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm">
               <h3 className="text-base font-extrabold text-gray-900 mb-1 flex items-center gap-2">
                 <Activity className="w-5 h-5 text-emerald-600" />
-                <span>Telemetria em Tempo Real dos Veículos Monitorados</span>
+                <span>Status Real dos Veículos no Flespi</span>
               </h3>
               <p className="text-xs text-gray-500 mb-4">
-                Sensores de impacto e telemetria ativa para cada rastreador conectado
+                Conectividade e velocidade reais reportadas pelos rastreadores (sem sensores G-Force simulados)
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {vehicles.map(v => (
-                  <div key={v.id} className="p-4 rounded-2xl border border-gray-200 bg-gray-50/70 flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <strong className="text-sm text-gray-900 font-black">{v.name}</strong>
-                        <span className="text-xs font-mono text-gray-500 bg-white border border-gray-200 px-2 py-0.5 rounded">
-                          {v.licensePlate || 'Sem placa'}
+                {vehicles.map(v => {
+                  const isOffline = v.status === 'Offline' || v.status === 'NoBattery';
+                  return (
+                    <div key={v.id} className="p-4 rounded-2xl border border-gray-200 bg-gray-50/70 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <strong className="text-sm text-gray-900 font-black">{v.name}</strong>
+                          <span className="text-xs font-mono text-gray-500 bg-white border border-gray-200 px-2 py-0.5 rounded">
+                            {v.licensePlate || 'Sem placa'}
+                          </span>
+                        </div>
+                        <span className="text-xs text-gray-500 font-mono block mt-1">
+                          IMEI: {v.trackerNumber || 'N/D'} • Velocidade: {Math.round(v.speed || 0)} km/h
                         </span>
                       </div>
-                      <span className="text-xs text-gray-500 font-mono block mt-1">
-                        IMEI: {v.trackerNumber || 'N/D'} • Velocidade: {v.speed || 0} km/h
-                      </span>
-                    </div>
 
-                    <div className="text-right">
-                      <span className="text-[10px] text-emerald-700 font-bold uppercase bg-emerald-100 border border-emerald-200 px-2 py-1 rounded-lg block">
-                        G-Force: 0.0g (Normal)
-                      </span>
-                      <span className="text-[10px] text-gray-400 font-medium block mt-1">
-                        Sensor Choque: Ativo
-                      </span>
+                      <div className="text-right shrink-0">
+                        <span className={`text-[10px] font-bold uppercase border px-2 py-1 rounded-lg block ${
+                          isOffline
+                            ? 'text-red-700 bg-red-100 border-red-200'
+                            : 'text-emerald-700 bg-emerald-100 border-emerald-200'
+                        }`}>
+                          {v.status === 'NoBattery' ? 'Sem Bateria' : isOffline ? 'Offline / Sem Sinal' : 'Flespi Conectado'}
+                        </span>
+                        <span className="text-[10px] text-gray-500 font-medium block mt-1">
+                          G-Force: N/D (sem pacote)
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

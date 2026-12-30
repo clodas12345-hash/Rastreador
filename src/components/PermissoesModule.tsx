@@ -17,13 +17,13 @@ interface PermissoesModuleProps {
 }
 
 export default function PermissoesModule({ vehicles, onBackToMap, showToast }: PermissoesModuleProps) {
-  // State for permissions (simulated + actual)
-  const [permissions, setPermissions] = useState({
-    location: 'prompt', // 'granted' | 'denied' | 'prompt'
+  // Real device/browser permissions state only
+  const [permissions, setPermissions] = useState<Record<string, string>>({
+    location: 'prompt', // 'granted' | 'denied' | 'prompt' | 'unavailable'
     camera: 'prompt',
-    contacts: 'prompt',
-    nearby: 'prompt',
-    photos: 'prompt',
+    contacts: 'unavailable',
+    nearby: 'unavailable',
+    photos: 'unavailable',
     microphone: 'prompt',
     audio: 'prompt',
     notifications: 'prompt'
@@ -116,21 +116,10 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
       }
     } catch (e) {}
 
-    // Simulated/Cached permissions loading from localStorage
-    try {
-      const cachedPermissions = localStorage.getItem('app_permissions_simulated');
-      if (cachedPermissions) {
-        const parsed = JSON.parse(cachedPermissions);
-        setPermissions(prev => ({ ...prev, ...parsed }));
-      }
-    } catch (e) {}
   }, []);
 
-  const saveSimulatedPermissions = (updated: typeof permissions) => {
-    setPermissions(updated);
-    try {
-      localStorage.setItem('app_permissions_simulated', JSON.stringify(updated));
-    } catch (e) {}
+  const updatePermissionState = (key: string, state: string) => {
+    setPermissions(prev => ({ ...prev, [key]: state }));
   };
 
   const handleToggleUnusedAppManagement = () => {
@@ -155,21 +144,19 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
       if (id === 'location') {
         if (isNative) {
           const result = await Geolocation.requestPermissions();
-          const updated = { ...permissions, location: result.location };
-          saveSimulatedPermissions(updated);
+          updatePermissionState('location', result.location);
           if (result.location === 'granted') showToast('✅ Localização GPS concedida!');
+          setIsRequesting(false);
         } else if ('geolocation' in navigator) {
           navigator.geolocation.getCurrentPosition(
             () => {
-              const updated = { ...permissions, location: 'granted' };
-              saveSimulatedPermissions(updated);
+              updatePermissionState('location', 'granted');
               showToast('✅ Permissão de localização concedida!');
               setIsRequesting(false);
             },
             (error) => {
               console.error(error);
-              const updated = { ...permissions, location: 'denied' };
-              saveSimulatedPermissions(updated);
+              updatePermissionState('location', 'denied');
               showToast('❌ Permissão de localização negada.');
               setIsRequesting(false);
             },
@@ -183,20 +170,17 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
       else if (id === 'camera') {
         if (isNative) {
           const result = await Camera.requestPermissions();
-          const updated = { ...permissions, camera: result.camera };
-          saveSimulatedPermissions(updated);
+          updatePermissionState('camera', result.camera);
           if (result.camera === 'granted') showToast('✅ Câmera ativada!');
         } else {
           try {
             const stream = await navigator.mediaDevices.getUserMedia({ video: true });
             stream.getTracks().forEach(track => track.stop());
-            const updated = { ...permissions, camera: 'granted' };
-            saveSimulatedPermissions(updated);
+            updatePermissionState('camera', 'granted');
             showToast('✅ Acesso à câmera concedido!');
           } catch (err) {
             console.error(err);
-            const updated = { ...permissions, camera: 'denied' };
-            saveSimulatedPermissions(updated);
+            updatePermissionState('camera', 'denied');
             showToast('❌ Acesso à câmera negado.');
           }
         }
@@ -205,19 +189,14 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
       else if (id === 'notifications') {
         if (isNative) {
           const result = await LocalNotifications.requestPermissions();
-          const updated = { ...permissions, notifications: result.display };
-          saveSimulatedPermissions(updated);
+          updatePermissionState('notifications', result.display);
           if (result.display === 'granted') {
             showToast('✅ Notificações nativas e alarmes exatos ativados!');
-            try {
-              window.open('android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', '_system');
-            } catch (e) {}
           }
         } else if ('Notification' in window) {
           const permission = await Notification.requestPermission();
           const state = permission === 'default' ? 'prompt' : permission;
-          const updated = { ...permissions, notifications: state };
-          saveSimulatedPermissions(updated);
+          updatePermissionState('notifications', state);
           if (permission === 'granted') {
             showToast('✅ Notificações do navegador ativadas!');
           } else {
@@ -232,13 +211,11 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           stream.getTracks().forEach(track => track.stop());
-          const updated = { ...permissions, microphone: 'granted' };
-          saveSimulatedPermissions(updated);
+          updatePermissionState('microphone', 'granted');
           showToast('✅ Acesso ao microfone concedido!');
         } catch (err) {
           console.error(err);
-          const updated = { ...permissions, microphone: 'denied' };
-          saveSimulatedPermissions(updated);
+          updatePermissionState('microphone', 'denied');
           showToast('❌ Acesso ao microfone negado.');
         }
         setIsRequesting(false);
@@ -249,27 +226,23 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
           if (AudioCtx) {
             const ctx = new AudioCtx();
             if (ctx.state === 'suspended') await ctx.resume();
+            const isRunning = ctx.state === 'running';
+            updatePermissionState('audio', isRunning ? 'granted' : 'prompt');
             ctx.close();
+            showToast(isRunning ? '✅ Áudio e alertas liberados!' : '⚠️ Áudio ainda bloqueado pelo navegador; toque novamente.');
+          } else {
+            updatePermissionState('audio', 'unavailable');
+            showToast('⚠️ API de áudio não disponível.');
           }
-          const updated = { ...permissions, audio: 'granted' };
-          saveSimulatedPermissions(updated);
-          showToast('✅ Áudio e alertas liberados!');
         } catch (err) {
-          const updated = { ...permissions, audio: 'denied' };
-          saveSimulatedPermissions(updated);
+          updatePermissionState('audio', 'denied');
           showToast('❌ Erro ao liberar áudio.');
         }
         setIsRequesting(false);
       } 
       else {
-        setTimeout(() => {
-          const current = (permissions as any)[id] || 'prompt';
-          const next = current === 'granted' ? 'denied' : 'granted';
-          const updated = { ...permissions, [id]: next };
-          saveSimulatedPermissions(updated);
-          showToast(`✅ Permissão de ${getPermissionTitle(id)} definida como: ${next === 'granted' ? 'Concedida' : 'Negada'}`);
-          setIsRequesting(false);
-        }, 800);
+        showToast('ℹ️ Esta permissão deve ser gerenciada diretamente nas configurações do sistema operacional.');
+        setIsRequesting(false);
       }
     } catch (e) {
       console.error(e);
@@ -277,20 +250,24 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
     }
   };
 
-
-  const forceGrantAllPermissions = () => {
-    const grantedAll = {
-      location: 'granted',
-      camera: 'granted',
-      contacts: 'granted',
-      nearby: 'granted',
-      photos: 'granted',
-      microphone: 'granted',
-      audio: 'granted',
-      notifications: 'granted'
-    };
-    saveSimulatedPermissions(grantedAll);
-    showToast('⚡ Todas as 8 permissões foram simuladas e concedidas com sucesso!');
+  const recheckPermissions = async () => {
+    setIsRequesting(true);
+    const isNative = Capacitor.isNativePlatform();
+    try {
+      if (isNative) {
+        try { const s = await Geolocation.checkPermissions(); updatePermissionState('location', s.location); } catch {}
+        try { const s = await Camera.checkPermissions(); updatePermissionState('camera', s.camera); } catch {}
+        try { const s = await LocalNotifications.checkPermissions(); updatePermissionState('notifications', s.display); } catch {}
+      } else if (navigator.permissions && navigator.permissions.query) {
+        try { const s = await navigator.permissions.query({ name: 'geolocation' }); updatePermissionState('location', s.state); } catch {}
+        try { const s = await navigator.permissions.query({ name: 'camera' as any }); updatePermissionState('camera', s.state); } catch {}
+        try { const s = await navigator.permissions.query({ name: 'microphone' as any }); updatePermissionState('microphone', s.state); } catch {}
+        try { const s = await navigator.permissions.query({ name: 'notifications' as any }); updatePermissionState('notifications', s.state); } catch {}
+      }
+      showToast('🔄 Status real das permissões atualizado.');
+    } finally {
+      setIsRequesting(false);
+    }
   };
 
   const getPermissionTitle = (id: string) => {
@@ -367,26 +344,29 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
     let title = '';
     let message = '';
 
+    const sampleVeh1 = vehicles[0]?.name || 'Veículo 1';
+    const sampleVeh2 = vehicles[1]?.name || sampleVeh1;
+
     switch (type) {
       case 'speed':
-        title = '⚡ Excesso de Velocidade';
-        message = 'O veículo Onix Plus atingiu 82 km/h (Limite regulamentado na via: 60 km/h).';
+        title = '⚡ Teste: Excesso de Velocidade';
+        message = `Simulação de teste sonoro/push para ${sampleVeh1}.`;
         break;
       case 'ignition':
-        title = '🔑 Ignição Ligada';
-        message = 'O motor do veículo Peugeot 208 foi ligado agora pouco na Rua Siqueira.';
+        title = '🔑 Teste: Ignição Ligada';
+        message = `Simulação de teste de alerta de ignição para ${sampleVeh2}.`;
         break;
       case 'geofence':
-        title = '🎯 Entrada de Cerca Virtual';
-        message = 'O veículo Peugeot 208 ENTROU na cerca virtual "Zona Norte - Garagem".';
+        title = '🎯 Teste: Cerca Virtual';
+        message = `Simulação de teste de alerta de perímetro para ${sampleVeh2}.`;
         break;
       case 'battery':
-        title = '🔌 Corte de Energia de Bateria';
-        message = 'Alerta crítico: Cabo de alimentação principal (12V) desconectado no Onix Plus!';
+        title = '🔌 Teste: Corte de Energia de Bateria';
+        message = `Simulação de teste de alerta de perda de alimentação (12V) para ${sampleVeh1}.`;
         break;
       case 'panic':
-        title = '🚨 Alerta de Pânico SOS';
-        message = 'Botão de pânico acionado por motorista! Localização compartilhada via SMS e WhatsApp.';
+        title = '🚨 Teste: Alerta de Pânico SOS';
+        message = `Simulação de teste sonoro e notificação push de emergência para ${sampleVeh1}.`;
         break;
     }
 
@@ -438,11 +418,12 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
           </div>
           
           <button
-            onClick={forceGrantAllPermissions}
-            className="px-3.5 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow active:scale-95 cursor-pointer"
+            onClick={recheckPermissions}
+            disabled={isRequesting}
+            className="px-3.5 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow active:scale-95 cursor-pointer"
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-            <span>Liberar Todas</span>
+            <RefreshCw className={`w-4 h-4 text-emerald-300 ${isRequesting ? 'animate-spin' : ''}`} />
+            <span>Verificar Status Real</span>
           </button>
         </div>
 
@@ -490,11 +471,19 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
 
                   <div className="flex items-center gap-2.5 shrink-0 ml-2">
                     <span className={`text-[10px] sm:text-xs font-mono font-bold px-2 py-0.5 rounded-full border ${
-                      isGranted 
-                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' 
-                        : 'bg-slate-900 text-slate-400 border-slate-800'
+                      isGranted
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                        : permissions[permId] === 'unavailable'
+                          ? 'bg-slate-900 text-slate-400 border-slate-700'
+                          : 'bg-slate-900 text-amber-400 border-amber-500/30'
                     }`}>
-                      {isGranted ? 'Concedida ✅' : 'Não concedida ❌'}
+                      {isGranted
+                        ? 'Concedida'
+                        : permissions[permId] === 'unavailable'
+                          ? 'N/D (Sistema)'
+                          : permissions[permId] === 'denied'
+                            ? 'Negada'
+                            : 'Pendente'}
                     </span>
                     <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
                   </div>
@@ -503,22 +492,22 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
             })}
           </div>
 
-          {/* Section: No Denied Permissions Banner (From Screenshot: "Sem permissão / Nenhuma permissão negada") */}
+          {/* Section: No Denied Permissions Banner */}
           <div className="p-5 bg-slate-900/50 border-t border-slate-800">
             <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest font-mono mb-2">Sem permissão</h3>
             <div className="p-3.5 bg-slate-950 rounded-2xl border border-slate-800 flex items-center justify-between">
               <span className="text-xs font-medium text-slate-300">
                 {inactivePermissions.length === 0 
                   ? '🎉 Nenhuma permissão negada ou pendente!' 
-                  : `⚠️ Há ${inactivePermissions.length} permissões desabilitadas que podem limitar recursos.`}
+                  : `⚠️ Há ${inactivePermissions.length} permissões não concedidas ou gerenciadas pelo sistema.`}
               </span>
               {inactivePermissions.length > 0 && (
                 <button
-                  onClick={forceGrantAllPermissions}
+                  onClick={recheckPermissions}
                   className="text-xs font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1 transition-colors cursor-pointer"
                 >
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin-slow" />
-                  <span>Liberar Tudo</span>
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Atualizar</span>
                 </button>
               )}
             </div>
@@ -693,15 +682,12 @@ export default function PermissoesModule({ vehicles, onBackToMap, showToast }: P
               </button>
 
               <button
-                onClick={() => {
-                  const state = permissions[activeDetailPermission as keyof typeof permissions] === 'granted' ? 'denied' : 'granted';
-                  const updated = { ...permissions, [activeDetailPermission]: state };
-                  saveSimulatedPermissions(updated);
-                  showToast(`Alterado permissão de ${getPermissionTitle(activeDetailPermission)} para: ${state === 'granted' ? 'Permitida' : 'Negada'}`);
-                }}
-                className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                onClick={recheckPermissions}
+                disabled={isRequesting}
+                className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 hover:text-white font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <span>Alternar Estado (Simulado)</span>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reverificar Status Real</span>
               </button>
 
               <button

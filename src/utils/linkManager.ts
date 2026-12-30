@@ -28,26 +28,18 @@ export function resolveLinkApiBase(): string {
 }
 
 export async function fetchActiveLinks(): Promise<Record<string, ActiveLinkRecord>> {
+  if (!Capacitor.isNativePlatform()) {
+    return {};
+  }
   const url = `${resolveLinkApiBase()}/api/links/active`;
   try {
-    if (Capacitor.isNativePlatform()) {
-      const res = await CapacitorHttp.get({
-        url,
-        connectTimeout: 4000,
-        readTimeout: 4000
-      });
-      if (res.status >= 200 && res.status < 300 && res.data?.links) {
-        return res.data.links;
-      }
-      return {};
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json();
-      return data?.links && typeof data.links === 'object' ? data.links : {};
+    const res = await CapacitorHttp.get({
+      url,
+      connectTimeout: 4000,
+      readTimeout: 4000
+    });
+    if (res.status >= 200 && res.status < 300 && res.data?.links) {
+      return res.data.links;
     }
   } catch {}
   return {};
@@ -57,7 +49,7 @@ export async function registerActiveLinks(
   links: ActiveLinkRegistration[],
   options?: { onlyIfMissing?: boolean }
 ): Promise<Record<string, ActiveLinkRecord> | null> {
-  if (!links || links.length === 0) return null;
+  if (!Capacitor.isNativePlatform() || !links || links.length === 0) return null;
   const url = `${resolveLinkApiBase()}/api/links/register`;
   const body = {
     links,
@@ -65,32 +57,15 @@ export async function registerActiveLinks(
   };
 
   try {
-    if (Capacitor.isNativePlatform()) {
-      const res = await CapacitorHttp.post({
-        url,
-        headers: { 'Content-Type': 'application/json' },
-        data: body,
-        connectTimeout: 5000,
-        readTimeout: 5000
-      });
-      if (res.status >= 200 && res.status < 300) {
-        return res.data?.links || null;
-      }
-      return null;
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(url, {
-      method: 'POST',
+    const res = await CapacitorHttp.post({
+      url,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: controller.signal
+      data: body,
+      connectTimeout: 5000,
+      readTimeout: 5000
     });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json();
-      return data?.links || null;
+    if (res.status >= 200 && res.status < 300) {
+      return res.data?.links || null;
     }
   } catch {}
   return null;
@@ -101,6 +76,11 @@ export async function validateActiveLink(params: {
   imei?: string;
   token: string;
 }): Promise<{ valid: boolean; reason: string }> {
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isDevPreviewHost = host.startsWith('ais-dev-') || host === 'localhost' || host === '127.0.0.1';
+  if (!Capacitor.isNativePlatform() && isDevPreviewHost) {
+    return { valid: false, reason: 'preview_offline' };
+  }
   const qs = new URLSearchParams({
     targetId: params.targetId || '',
     imei: params.imei || '',
@@ -109,28 +89,14 @@ export async function validateActiveLink(params: {
   const url = `${resolveLinkApiBase()}/api/links/validate?${qs.toString()}`;
 
   try {
-    if (Capacitor.isNativePlatform()) {
-      const res = await CapacitorHttp.get({
-        url,
-        connectTimeout: 4000,
-        readTimeout: 4000
-      });
-      if (res.status >= 200 && res.status < 300 && typeof res.data?.valid === 'boolean') {
-        return { valid: res.data.valid, reason: String(res.data.reason || 'ok') };
-      }
-      return { valid: true, reason: 'network_fallback' };
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json();
-      if (typeof data?.valid === 'boolean') {
-        return { valid: data.valid, reason: String(data.reason || 'ok') };
-      }
+    const res = await CapacitorHttp.get({
+      url,
+      connectTimeout: 4000,
+      readTimeout: 4000
+    });
+    if (res.status >= 200 && res.status < 300 && typeof res.data?.valid === 'boolean') {
+      return { valid: res.data.valid, reason: String(res.data.reason || 'ok') };
     }
   } catch {}
-  return { valid: true, reason: 'network_fallback' };
+  return { valid: false, reason: 'network_error' };
 }

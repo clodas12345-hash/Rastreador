@@ -9,6 +9,7 @@ import {
 import { VehicleIcon } from './VehicleIcon';
 import { AddressDisplay } from './AddressDisplay';
 import { getVehicleDynamicColor } from '../utils/vehicleColors';
+import { Capacitor } from '@capacitor/core';
 
 interface DadosModuleProps {
   vehicles: Vehicle[];
@@ -25,6 +26,7 @@ export default function DadosModule({ vehicles, onUpdateVehicle, onBackToMap }: 
   const [streetViewVehicle, setStreetViewVehicle] = useState<Vehicle | null>(null);
 
   const openNativeMaps = (lat: number, lng: number) => {
+    if (!Capacitor.isNativePlatform()) return;
     const isAndroid = /android/i.test(navigator.userAgent || '');
     if (isAndroid) {
       window.location.href = `google.streetview:cbll=${lat},${lng}`;
@@ -271,7 +273,7 @@ export default function DadosModule({ vehicles, onUpdateVehicle, onBackToMap }: 
                       <span className="text-xs text-gray-500 font-semibold">km/h</span>
                     </div>
                     <span className="text-[9px] text-emerald-600 font-bold block mt-0.5">
-                      Via: {vehicle.settings?.detectedRoadSpeed || 60} km/h
+                      Via: {vehicle.settings?.detectedRoadSpeed != null ? `${vehicle.settings.detectedRoadSpeed} km/h` : 'N/D'}
                     </span>
                   </div>
 
@@ -279,10 +281,10 @@ export default function DadosModule({ vehicles, onUpdateVehicle, onBackToMap }: 
                   <div className="bg-gray-50/80 p-3 rounded-xl border border-gray-100">
                     <span className="text-[10px] text-gray-500 font-bold uppercase block mb-1">Bateria / Carga</span>
                     <div className="text-base font-black text-gray-900">
-                      🔋 {vehicle.batteryLevel != null ? `${Math.round(vehicle.batteryLevel)}%` : '100%'}
+                      🔋 {vehicle.batteryLevel != null ? `${Math.round(vehicle.batteryLevel)}%` : 'N/D'}
                     </div>
                     <span className="text-[10px] font-mono text-emerald-700 font-bold block mt-0.5">
-                      ⚡ {vehicle.externalVoltage != null ? `${vehicle.externalVoltage.toFixed(1)}V` : (isMoving ? '14.1V' : '12.6V')}
+                      ⚡ {vehicle.externalVoltage != null ? `${vehicle.externalVoltage.toFixed(1)}V` : 'N/D'}
                     </span>
                   </div>
 
@@ -291,9 +293,11 @@ export default function DadosModule({ vehicles, onUpdateVehicle, onBackToMap }: 
                     <span className="text-[10px] text-gray-500 font-bold uppercase block mb-1">Satélites GPS</span>
                     <div className="text-base font-black text-gray-900 flex items-center gap-1.5">
                       <Satellite className="w-4 h-4 text-blue-600" />
-                      <span>{vehicle.satellites || 12} sat</span>
+                      <span>{vehicle.satellites != null ? `${vehicle.satellites} sat` : 'N/D'}</span>
                     </div>
-                    <span className="text-[9px] text-emerald-600 font-bold block mt-0.5">Fixação Real Alta</span>
+                    <span className="text-[9px] text-gray-500 font-bold block mt-0.5">
+                      {vehicle.hdop != null ? `HDOP: ${vehicle.hdop.toFixed(2)}` : 'HDOP: N/D'}
+                    </span>
                   </div>
 
 
@@ -337,12 +341,12 @@ export default function DadosModule({ vehicles, onUpdateVehicle, onBackToMap }: 
                         licensePlate: vehicle.licensePlate,
                         status: vehicle.status,
                         speed: vehicle.speed,
-                        detectedRoadSpeed: vehicle.settings?.detectedRoadSpeed || 60,
+                        detectedRoadSpeed: vehicle.settings?.detectedRoadSpeed ?? null,
                         coordinates: { lat: vehicle.lat, lng: vehicle.lng },
-                        satellites: vehicle.satellites || 12,
-                        hdop: vehicle.hdop || 1.1,
-                        batteryLevel: vehicle.batteryLevel || 100,
-                        externalVoltage: vehicle.externalVoltage || 12.6,
+                        satellites: vehicle.satellites ?? null,
+                        hdop: vehicle.hdop ?? null,
+                        batteryLevel: vehicle.batteryLevel ?? null,
+                        externalVoltage: vehicle.externalVoltage ?? null,
                         totalMileageKm: vehicle.totalMileage || 0,
                         dailyMileageKm: vehicle.dailyMileage || 0,
                         isBlocked: vehicle.settings?.isBlocked || false,
@@ -384,15 +388,17 @@ export default function DadosModule({ vehicles, onUpdateVehicle, onBackToMap }: 
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openNativeMaps(streetViewVehicle.lat, streetViewVehicle.lng)}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center gap-1.5 active:scale-95 cursor-pointer"
-                  title="Abrir no Google Maps"
-                >
-                  <span>Google Maps</span>
-                  <span>↗</span>
-                </button>
+                {Capacitor.isNativePlatform() && (
+                  <button
+                    type="button"
+                    onClick={() => openNativeMaps(streetViewVehicle.lat, streetViewVehicle.lng)}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center gap-1.5 active:scale-95 cursor-pointer"
+                    title="Abrir no Google Maps"
+                  >
+                    <span>Google Maps</span>
+                    <span>↗</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setStreetViewVehicle(null)}
@@ -404,14 +410,24 @@ export default function DadosModule({ vehicles, onUpdateVehicle, onBackToMap }: 
             </div>
 
             {/* Embedded Interactive 360 View */}
-            <div className="flex-1 w-full bg-black relative min-h-[300px]">
-              <iframe
-                title="Google Maps Street View 360"
-                src={`https://maps.google.com/maps?q=&layer=c&cbll=${streetViewVehicle.lat},${streetViewVehicle.lng}&cbp=11,0,0,0,0&output=svembed`}
-                className="w-full h-full border-0 absolute inset-0"
-                allowFullScreen
-                loading="lazy"
-              />
+            <div className="flex-1 w-full bg-black relative min-h-[300px] flex items-center justify-center">
+              {Capacitor.isNativePlatform() ? (
+                <iframe
+                  title="Google Maps Street View 360"
+                  src={`https://maps.google.com/maps?q=&layer=c&cbll=${streetViewVehicle.lat},${streetViewVehicle.lng}&cbp=11,0,0,0,0&output=svembed`}
+                  className="w-full h-full border-0 absolute inset-0"
+                  allowFullScreen
+                  loading="lazy"
+                />
+              ) : (
+                <div className="text-center p-6 max-w-md space-y-2 text-slate-300">
+                  <div className="text-3xl">🛰️</div>
+                  <p className="text-sm font-bold text-white">Street View 360° disponível apenas no APK instalado</p>
+                  <p className="text-xs text-slate-400">
+                    No modo Preview, as conexões externas ficam restritas exclusivamente à Flespi.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Footer */}

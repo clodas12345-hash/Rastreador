@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { RoutePoint } from '../types';
 
 /**
@@ -143,7 +144,7 @@ export async function getRoadSnappedPath(
       }
     }
 
-    if (sampled.length >= 2) {
+    if (sampled.length >= 2 && Capacitor.isNativePlatform()) {
       const coordsStr = sampled.map(p => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`).join(';');
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 4500);

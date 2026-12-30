@@ -272,9 +272,11 @@ export default function CarBrowserLinkModal({
     ? `/multimidia?v=${encodeURIComponent(String(selectedVehicle.id))}&imei=${encodeURIComponent(String(selectedVehicle.trackerNumber || ''))}${selectedNonce ? `&r=${encodeURIComponent(selectedNonce)}` : ''}`
     : `/multimidia${selectedNonce ? `?r=${encodeURIComponent(selectedNonce)}` : ''}`;
 
-  const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&format=svg&data=${encodeURIComponent(
-    activeUrl
-  )}`;
+  const qrCodeUrl = Capacitor.isNativePlatform()
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=250x250&format=svg&data=${encodeURIComponent(
+        activeUrl
+      )}`
+    : null;
 
   const copyToClipboard = async (urlToCopy: string, label: string, idKey: string) => {
     try {
@@ -608,12 +610,18 @@ export default function CarBrowserLinkModal({
 
             <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
               <div className="w-28 h-28 bg-white rounded-xl p-1.5 shadow-md border border-gray-200 shrink-0 flex items-center justify-center">
-                <img
-                  src={qrCodeUrl}
-                  alt="QR Code do Veículo"
-                  className="w-full h-full object-contain"
-                  loading="eager"
-                />
+                {qrCodeUrl ? (
+                  <img
+                    src={qrCodeUrl}
+                    alt="QR Code do Veículo"
+                    className="w-full h-full object-contain"
+                    loading="eager"
+                  />
+                ) : (
+                  <span className="text-[10px] text-center font-bold text-gray-500 leading-tight px-1">
+                    QR externo ativo no APK
+                  </span>
+                )}
               </div>
               <div className="space-y-2 flex-1 min-w-0 w-full">
                 <div className="flex items-center justify-center sm:justify-start gap-1.5 font-bold text-xs text-gray-800">

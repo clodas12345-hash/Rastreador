@@ -31,9 +31,9 @@ export default function FlespiDiagnosticoIa({ vehicles, showToast, triggerDualDi
     ip: '185.213.2.30',
     port: 36487,
     protocol: 'Coban ID 122',
-    slaUptime: '100.0%',
-    activeDevicesCount: vehicles.length,
-    isOnline: true
+    slaUptime: 'N/D',
+    activeDevicesCount: 0,
+    isOnline: false
   });
 
   const [loadingFlespi, setLoadingFlespi] = useState(false);
@@ -44,24 +44,31 @@ export default function FlespiDiagnosticoIa({ vehicles, showToast, triggerDualDi
 
   // Query live channel and devices from Flespi API
   const fetchFlespiHealth = async () => {
-    if (!Capacitor.isNativePlatform()) return;
     setLoadingFlespi(true);
     try {
       const res = await fetch('https://flespi.io/gw/devices/all', {
         headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` }
       });
+      if (!res.ok) {
+        setFlespiStatus(prev => ({ ...prev, isOnline: false, slaUptime: `HTTP ${res.status}` }));
+        return;
+      }
       const data = await res.json();
       if (data && data.result && Array.isArray(data.result)) {
         setDeviceTelemetryList(data.result);
         setFlespiStatus(prev => ({
           ...prev,
           activeDevicesCount: data.result.length,
+          slaUptime: 'Conectado',
           isOnline: true
         }));
         if (showToast) showToast('🛰️ Status da Flespi & Telemetria atualizados com sucesso!');
+      } else {
+        setFlespiStatus(prev => ({ ...prev, isOnline: false, slaUptime: 'N/D' }));
       }
     } catch (err) {
       console.warn('Flespi fetch warning:', err);
+      setFlespiStatus(prev => ({ ...prev, isOnline: false, slaUptime: 'Offline' }));
     } finally {
       setLoadingFlespi(false);
     }
@@ -86,11 +93,10 @@ export default function FlespiDiagnosticoIa({ vehicles, showToast, triggerDualDi
     setAiAnalysis(null);
 
     const vehicleSummary = vehicles.map(v => {
-      const isOnline = v.status !== 'Offline';
-      const battery = v.batteryLevel != null ? `${Math.round(v.batteryLevel)}%` : '100%';
-      const extVolt = v.externalVoltage != null ? `${v.externalVoltage.toFixed(1)}V` : '12.6V';
-      const sats = v.satellites || 12;
-      return `- Veículo: ${v.name} (Placa: ${v.licensePlate}, IMEI: ${v.trackerNumber}). Status: ${v.status}, Velocidade: ${v.speed} km/h, Bateria: ${battery} (${extVolt}), Satélites: ${sats}.`;
+      const battery = v.batteryLevel != null ? `${Math.round(v.batteryLevel)}%` : 'N/D';
+      const extVolt = v.externalVoltage != null ? `${v.externalVoltage.toFixed(1)}V` : 'N/D';
+      const sats = v.satellites != null ? `${v.satellites}` : 'N/D';
+      return `- Veículo: ${v.name} (Placa: ${v.licensePlate || 'N/D'}, IMEI: ${v.trackerNumber || 'N/D'}). Status: ${v.status}, Velocidade: ${v.speed} km/h, Bateria: ${battery} (${extVolt}), Satélites: ${sats}.`;
     }).join('\n');
 
     const promptText = `Atue como um Engenheiro Especialista em Telemetria Veicular e Rastreadores GPS TK303G (Protocolo Coban) com integração Flespi.io.
@@ -100,12 +106,18 @@ DADOS DA FROTA:
 ${vehicleSummary}
 
 STATUS DO CANAL FLESPI:
-- IP: 185.213.2.30, Porta: 36487, Protocolo: Coban (122), Disponibilidade SLA: 100%.
+- IP: 185.213.2.30, Porta: 36487, Protocolo: Coban (122), Estado atual: ${flespiStatus.isOnline ? 'Online' : 'Offline / Sem consulta'}.
 
 Forneça:
 1. Um resumo curto da saúde geral da transmissão.
 2. Recomendações diretas de comandos SMS se algum veículo necessitar de ajuste (ex: comando FIX 'fix030s030m***n123456', check, apn ou gprs).
 3. Dicas práticas de otimização de bateria e sinal GPS.`;
+
+    if (!Capacitor.isNativePlatform()) {
+      generateLocalRuleAnalysis();
+      setLoadingAi(false);
+      return;
+    }
 
     try {
       const response = await fetch('/api/help', {
@@ -131,13 +143,16 @@ Forneça:
     const offlineVehicles = vehicles.filter(v => v.status === 'Offline');
     const onlineVehicles = vehicles.filter(v => v.status !== 'Offline');
 
-    let result = `### 📊 Diagnóstico da Frota (Flespi AI Engine)\n\n`;
-    result += `✅ **Canal Flespi:** Conexão 100% ativa em \`185.213.2.30:36487\` (Protocolo Coban).\n\n`;
+    let result = `### 📊 Diagnóstico da Frota (Flespi Engine)\n\n`;
+    result += flespiStatus.isOnline
+      ? `✅ **Canal Flespi:** Conectado em \`185.213.2.30:36487\` (Protocolo Coban).\n\n`
+      : `⚠️ **Canal Flespi:** Sem conexão verificada em \`185.213.2.30:36487\` (falha de rede ou aguardando consulta).\n\n`;
 
     if (onlineVehicles.length > 0) {
       result += `🟢 **Veículos com Transmissão Ativa (${onlineVehicles.length}):**\n`;
       onlineVehicles.forEach(v => {
-        result += `• **${v.name}:** Telemetria em tempo real OK (${v.speed} km/h, ${v.satellites || 12} satélites).\n`;
+        const satLabel = v.satellites != null ? `${v.satellites} satélites` : 'satélites N/D';
+        result += `• **${v.name}:** ${v.speed} km/h, ${satLabel}.\n`;
       });
       result += `\n`;
     }
@@ -171,8 +186,12 @@ Forneça:
               <h2 className="text-xl font-extrabold text-gray-900 tracking-tight">
                 Diagnóstico de Frota com IA & Status Flespi
               </h2>
-              <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full border border-emerald-300">
-                100% SLA Ativo
+              <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full border ${
+                flespiStatus.isOnline
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : 'bg-amber-100 text-amber-800 border-amber-300'
+              }`}>
+                {flespiStatus.isOnline ? 'Gateway Conectado' : 'Sem Confirmação'}
               </span>
             </div>
             <p className="text-xs text-gray-500 mt-0.5 font-medium">
@@ -185,7 +204,7 @@ Forneça:
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-3 text-amber-900">
             <ShieldAlert className="w-6 h-6 text-amber-600 shrink-0" />
             <div className="text-xs font-semibold">
-              <span className="font-bold">Preview 100% Offline:</span> A conexão com a nuvem e a telemetria Flespi estão desativadas no navegador por segurança. O aplicativo móvel nativo (APK) permanece conectado à nuvem em tempo real.
+              <span className="font-bold">Preview conectado somente ao Flespi:</span> Telemetria e comandos Flespi estão ativos ao vivo no navegador. A nuvem (Firestore e demais APIs externas) permanece desativada no preview e só conecta no aplicativo móvel nativo (APK).
             </div>
           </div>
         )}
@@ -220,9 +239,11 @@ Forneça:
         </div>
 
         <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 shadow-xs">
-          <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Disponibilidade SLA</span>
+          <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Status do Gateway</span>
           <span className="text-lg font-mono font-black text-teal-300 block">{flespiStatus.slaUptime}</span>
-          <span className="text-[11px] text-emerald-400 font-semibold mt-0.5 block">100% Online Sem Quedas</span>
+          <span className={`text-[11px] font-semibold mt-0.5 block ${flespiStatus.isOnline ? 'text-emerald-400' : 'text-amber-400'}`}>
+            {flespiStatus.isOnline ? 'Resposta confirmada' : 'Aguardando consulta real'}
+          </span>
         </div>
 
         <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 shadow-xs">
@@ -232,9 +253,13 @@ Forneça:
         </div>
 
         <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 shadow-xs">
-          <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Aparelhos Registrados</span>
-          <span className="text-lg font-mono font-black text-amber-300 block">{flespiStatus.activeDevicesCount} Veículos</span>
-          <span className="text-[11px] text-slate-300 font-semibold mt-0.5 block">Sincronizados Flespi</span>
+          <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Aparelhos na Flespi</span>
+          <span className="text-lg font-mono font-black text-amber-300 block">
+            {flespiStatus.isOnline ? `${flespiStatus.activeDevicesCount} Veículos` : 'N/D'}
+          </span>
+          <span className="text-[11px] text-slate-300 font-semibold mt-0.5 block">
+            {flespiStatus.isOnline ? 'Retornado pela API' : 'Não consultado'}
+          </span>
         </div>
       </div>
 

@@ -42,7 +42,7 @@ export default function IntervaloReportModule({
     const selectedOpt = REPORT_INTERVALS.find(i => i.id === selectedIntervalId);
     const pwd = targetVehicle.settings?.smsPassword || '123456';
     const rawCmd = customCmd.trim() || selectedOpt?.cmd || 'fix030s030m***n123456';
-    const commandPayload = rawCmd.replace('123456', pwd).replace('***n', pwd);
+    const commandPayload = rawCmd.replace(/123456$/, pwd).replace(/123456/g, pwd);
 
     setIsSending(true);
     setResultLog(null);
@@ -52,11 +52,11 @@ export default function IntervaloReportModule({
       const res = await sendFlespiCommand(imei, commandPayload, targetVehicle.name);
 
       if (res && res.success) {
-        setResultLog(`✅ Comando [${commandPayload}] enviado com sucesso para ${targetVehicle.name}! (Flespi Device ID: ${res.deviceId || 'N/A'})`);
-        showToast(`🚀 Intervalo de relatório aplicado para ${targetVehicle.name}!`);
+        setResultLog(`✅ Comando [${commandPayload}] enviado via Flespi para ${targetVehicle.name}! (Device ID: ${res.deviceId || 'N/A'})`);
+        showToast(`🚀 Intervalo de relatório enviado para ${targetVehicle.name}!`);
       } else {
-        setResultLog(`⚠️ O comando foi enfileirado no Flespi para ${targetVehicle.name}, mas a resposta indicou pendência de socket.`);
-        showToast(`📡 Comando enfileirado na API Flespi.`);
+        setResultLog(`❌ Falha ao enviar comando Flespi para ${targetVehicle.name}: ${res?.message || 'Dispositivo não encontrado ou sem conexão.'}`);
+        showToast(`⚠️ Falha Flespi: ${res?.message || 'Não enviado'}`);
       }
     } catch (err: any) {
       setResultLog(`❌ Erro ao enviar comando Flespi: ${err.message || 'Falha de rede'}`);

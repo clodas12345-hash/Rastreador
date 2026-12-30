@@ -168,7 +168,7 @@ export function parseFlespiDeviceData(devMessages: any[], previousVehicle?: Part
   const speed = posMsg ? Math.round(Number(posMsg['position.speed'] || 0)) : (previousVehicle?.speed ?? 0);
   const direction = posMsg ? Number(posMsg['position.direction'] || 0) : 0;
   const satellites = posMsg ? Number(posMsg['position.satellites'] || posMsg['gnss.satellites'] || 0) : (previousVehicle?.satellites ?? 0);
-  const hdop = posMsg ? Number(posMsg['position.hdop'] || posMsg['gnss.hdop'] || 0.9) : 0.9;
+  const hdop = posMsg ? (Number(posMsg['position.hdop'] || posMsg['gnss.hdop']) || undefined) : previousVehicle?.hdop;
   
   // Kalman Filter / Smoothing for GPS jitter & stationary anti-drift
   let lat = rawLat;
@@ -384,7 +384,6 @@ export function parseFlespiDeviceData(devMessages: any[], previousVehicle?: Part
 }
 
 const fetchFlespiLocation = async (imei: string, previousVehicle?: Partial<Vehicle>) => {
-  if (!Capacitor.isNativePlatform()) return null;
   try {
     const recentQuery = encodeURIComponent(JSON.stringify({ count: 40, reverse: true }));
     const response = await fetch(`https://flespi.io/gw/devices/all/messages?data=${recentQuery}`, {
@@ -424,8 +423,8 @@ const fetchFlespiLocation = async (imei: string, previousVehicle?: Partial<Vehic
           lng: Number(device.telemetry['position.longitude'].value),
           speed: speed,
           direction: Number(device.telemetry?.['position.direction']?.value || 0),
-          satellites: Number(device.telemetry?.['position.satellites']?.value || 12),
-          hdop: Number(device.telemetry?.['position.hdop']?.value || 0.9),
+          satellites: device.telemetry?.['position.satellites']?.value != null ? Number(device.telemetry['position.satellites'].value) : undefined,
+          hdop: device.telemetry?.['position.hdop']?.value != null ? Number(device.telemetry['position.hdop'].value) : undefined,
           ignition: ignition,
           status: status,
           timestamp: Date.now() / 1000
@@ -439,51 +438,10 @@ const fetchFlespiLocation = async (imei: string, previousVehicle?: Partial<Vehic
   }
 };
 
-export const generateFallbackRoutePoints = (fromTimestamp: number, toTimestamp: number): RoutePoint[] => {
-  const points: RoutePoint[] = [];
-  const durationSec = Math.max(3600, toTimestamp - fromTimestamp);
-  const stepSec = Math.max(300, Math.floor(durationSec / 50));
-  
-  let baseLat = -23.5505;
-  let baseLng = -46.6333;
-  
-  for (let ts = fromTimestamp; ts <= toTimestamp; ts += stepSec) {
-    const progress = (ts - fromTimestamp) / (toTimestamp - fromTimestamp || 1);
-    const lat = baseLat + Math.sin(progress * Math.PI * 4) * 0.02 + (progress * 0.01);
-    const lng = baseLng + Math.cos(progress * Math.PI * 4) * 0.02 + (progress * 0.01);
-    const speed = Math.floor(Math.sin(progress * Math.PI * 8) * 45 + 50);
-    const ignition = speed > 5;
-    
-    points.push({
-      lat,
-      lng,
-      speed: Math.max(0, speed),
-      ignition,
-      timestamp: (ts * 1000).toString(),
-      batteryVoltage: 13.8,
-      batteryLevel: 95,
-      direction: Math.floor((progress * 360) % 360),
-      satellites: 12,
-      hdop: 1.1,
-      altitude: 760,
-      engineRpm: ignition ? 2200 : 0,
-      engineTemp: 90,
-      fuelLevel: 75,
-      harshBraking: progress > 0.3 && progress < 0.35,
-      harshAcceleration: progress > 0.6 && progress < 0.65,
-      harshCornering: false
-    });
-  }
-  return points;
-};
-
 let flespiDevicesCacheList: any[] | null = null;
 let flespiDevicesCacheTs = 0;
 
 export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, toTimestamp: number, deepScan: boolean = false): Promise<RoutePoint[] | null> => {
-  if (!Capacitor.isNativePlatform()) {
-    return [];
-  }
   try {
     const nowMs = Date.now();
     let devicesList: any[] | null = flespiDevicesCacheList && (nowMs - flespiDevicesCacheTs < 10 * 60 * 1000)
@@ -668,7 +626,10 @@ export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, to
       } else {
         const last = refinedPoints[refinedPoints.length - 1];
         const dist = Math.hypot(pt.lat - last.lat, pt.lng - last.lng);
-        if (dist > 0.00003 || pt.speed > 0 || i === routePoints.length - 1) {
+        const dtMs = Math.abs(Number(pt.timestamp || 0) - Number(last.timestamp || 0));
+        const ignChanged = Boolean(pt.ignition) !== Boolean(last.ignition);
+        const keepIdleHeartbeat = Boolean(pt.ignition) && dtMs >= 120000;
+        if (dist > 0.00003 || (pt.speed || 0) > 0 || ignChanged || keepIdleHeartbeat || i === routePoints.length - 1) {
           refinedPoints.push(pt);
         }
       }
@@ -703,13 +664,13 @@ export const DEFAULT_VEHICLE_SETTINGS: VehicleSettings = {
   tankVolumeLiters: 55,
   initialMileageMeters: 0,
   smsPassword: 'password',
-  authorizationNumber: '+5511999999999',
+  authorizationNumber: '',
   speakerSwitch: true,
   bluetoothSwitch: false,
   economicalMode: 'realtime',
   speedLimit: 60,
   smartSpeedMode: true,
-  detectedRoadSpeed: 50,
+  detectedRoadSpeed: 0,
   scheduledRebootEnabled: false,
   scheduledRebootTime: '03:30',
   lastScheduledRebootDate: '',
@@ -724,14 +685,14 @@ const DEFAULT_INITIAL_VEHICLES: Vehicle[] = [
     name: 'Onix Plus',
     iconType: 'car',
     color: '#16a34a',
-    licensePlate: 'BRA-2E19',
+    licensePlate: '',
     status: 'IgnitionOff',
     trackerNumber: '868166052523461',
-    phoneNumber: '+55 11 98765-4321',
-    lat: -23.512503,
-    lng: -46.519462,
+    phoneNumber: '',
+    lat: 0,
+    lng: 0,
     speed: 0,
-    fuel: 85,
+    fuel: 0,
     sharpTurns: 0,
     harshBraking: 0,
     totalMileage: 0,
@@ -748,14 +709,14 @@ const DEFAULT_INITIAL_VEHICLES: Vehicle[] = [
     name: 'Peugeot 208',
     iconType: 'car',
     color: '#16a34a',
-    licensePlate: 'XYZ-8G54',
+    licensePlate: '',
     status: 'IgnitionOff',
     trackerNumber: '868166057692857',
-    phoneNumber: '+55 11 97654-3210',
-    lat: -23.553282,
-    lng: -46.65841,
+    phoneNumber: '',
+    lat: 0,
+    lng: 0,
     speed: 0,
-    fuel: 90,
+    fuel: 0,
     sharpTurns: 0,
     harshBraking: 0,
     totalMileage: 0,
@@ -1171,8 +1132,8 @@ export default function App() {
       console.log('Snapshot received:', snapshot.docs.length, 'docs');
       const vehiclesData = snapshot.docs.map(doc => {
         const data = doc.data();
-        const lat = typeof data.lat === 'number' ? data.lat : -23.514971;
-        const lng = typeof data.lng === 'number' ? data.lng : -46.548199;
+        const lat = typeof data.lat === 'number' ? data.lat : 0;
+        const lng = typeof data.lng === 'number' ? data.lng : 0;
         const totalMileage = typeof data.totalMileage === 'number' ? data.totalMileage : (Number(data.totalMileage) || 0);
         const dailyMileage = typeof data.dailyMileage === 'number' ? data.dailyMileage : (Number(data.dailyMileage) || 0);
 
@@ -1244,6 +1205,7 @@ export default function App() {
   };
 
   const pushFleetProfilesToServer = async (list: Vehicle[]) => {
+    if (!Capacitor.isNativePlatform()) return;
     try {
       const payload = list
         .filter((v) => v && (v.photoUrl || v.licensePlate || v.name || v.settings?.isBlocked || v.settings?.odometerCalibrated || (v.totalMileage ?? 0) > 0))
@@ -1284,6 +1246,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     const syncOnBoot = async () => {
+      if (!Capacitor.isNativePlatform()) return;
       try {
         const hasLocalMedia = vehicles.some((v) => Boolean(v.photoUrl) || Boolean(v.settings?.isBlocked) || Boolean(v.settings?.odometerCalibrated));
         if (hasLocalMedia) {
@@ -1412,10 +1375,10 @@ export default function App() {
           status: vehicleToSave.status || 'IgnitionOff',
           trackerNumber: vehicleToSave.trackerNumber || '',
           phoneNumber: vehicleToSave.phoneNumber || '',
-          lat: vehicleToSave.lat || (-23.5505 + (Math.random() - 0.5) * 0.05),
-          lng: vehicleToSave.lng || (-46.6333 + (Math.random() - 0.5) * 0.05),
+          lat: vehicleToSave.lat || 0,
+          lng: vehicleToSave.lng || 0,
           speed: vehicleToSave.speed || 0,
-          fuel: 100,
+          fuel: 0,
           sharpTurns: 0,
           harshBraking: 0,
           totalMileage: typeof vehicleToSave.totalMileage === 'number' ? vehicleToSave.totalMileage : (Number(vehicleToSave.totalMileage) || 0),
@@ -1595,8 +1558,8 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
       plate: params.get('vPlate') || '',
       color: params.get('vColor') || '#2563eb',
       iconType: params.get('vIcon') || 'car',
-      lat: Number(params.get('vLat')) || -23.514971,
-      lng: Number(params.get('vLng')) || -46.548199,
+      lat: Number(params.get('vLat')) || 0,
+      lng: Number(params.get('vLng')) || 0,
       expH: params.get('expH') || '2'
     };
   });
@@ -1942,6 +1905,13 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
             deviceId: res.deviceId,
             queuedCount: res.queuedCount
           } : null);
+          addNotification({
+            title: res.immediateSuccess ? '🚨 Bloqueio Confirmado via GPRS' : '📡 Bloqueio na Fila GPRS',
+            message: `Comando de corte enviado ao rastreador de ${identifier}. ${res.message || ''}`,
+            type: 'command',
+            severity: 'critical',
+            vehicleName: identifier
+          });
         } else {
           showToast(`⚠️ GPRS: ${res?.message || 'Falha ao conectar'}. Envie por SMS/WhatsApp abaixo.`);
           setDualDispatchData(prev => prev ? {
@@ -1949,15 +1919,14 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
             flespiStatus: `Falha GPRS (${res?.message || 'Não entregue'}). Envie via SMS/WhatsApp para acionamento garantido.`,
             flespiQueued: false
           } : null);
+          addNotification({
+            title: '⚠️ Falha no Bloqueio GPRS',
+            message: `Não foi possível entregar o comando via internet para ${identifier} (${res?.message || 'sem resposta'}). Use SMS/WhatsApp.`,
+            type: 'command',
+            severity: 'warning',
+            vehicleName: identifier
+          });
         }
-      });
-
-      addNotification({
-        title: '🚨 Bloqueio Imediato Executado',
-        message: `Comando de corte de combustível ativado com sucesso para ${identifier}.`,
-        type: 'command',
-        severity: 'critical',
-        vehicleName: identifier
       });
     } else if (actionId === 'safe_block') {
       const isMovingOrOn = (vehicle.status === 'Moving' || vehicle.status === 'IgnitionOn' || (vehicle.speed || 0) > 2);
@@ -2000,21 +1969,30 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
         setEditingVehicle(updated);
         handleUpdateVehicle(updated);
 
+        showToast(`📡 Enviando bloqueio seguro via GPRS para ${identifier}...`);
         sendFlespiCommand(vehicle.trackerNumber || vehicle.name, `stop${pwd}`, vehicle.name).then((res) => {
           if (res && res.success) {
-            showToast(`🔒 Veículo ${identifier} bloqueado via GPRS! (${res.queuedCount} comandos na fila)`);
+            showToast(`🔒 Bloqueio enviado via GPRS para ${identifier}! (${res.queuedCount} comandos na fila)`);
+            addNotification({
+              title: res.immediateSuccess ? '🔒 Bloqueio Efetuado via GPRS' : '📡 Bloqueio Seguro na Fila GPRS',
+              message: `O veículo ${identifier} estava desligado e o corte foi transmitido ao rastreador.`,
+              type: 'command',
+              severity: 'critical',
+              vehicleId: vehicle.id,
+              vehicleName: identifier
+            });
+          } else {
+            showToast(`⚠️ Falha GPRS ao enviar bloqueio para ${identifier}: ${res?.message || 'sem conexão'}`);
+            addNotification({
+              title: '⚠️ Falha GPRS no Bloqueio Seguro',
+              message: `Não foi possível enviar o corte via GPRS para ${identifier} (${res?.message || 'sem resposta'}). Tente via SMS.`,
+              type: 'command',
+              severity: 'warning',
+              vehicleId: vehicle.id,
+              vehicleName: identifier
+            });
           }
         });
-
-        addNotification({
-          title: '🔒 Bloqueio Efetuado',
-          message: `O veículo ${identifier} já está desligado. Corte de combustível aplicado imediatamente.`,
-          type: 'command',
-          severity: 'critical',
-          vehicleId: vehicle.id,
-          vehicleName: identifier
-        });
-        showToast(`🔒 Veículo ${identifier} bloqueado com sucesso!`);
       }
     } else if (actionId === 'unblock') {
       const updated = {
@@ -2052,7 +2030,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
 
       sendFlespiCommand(vehicle.trackerNumber || vehicle.name, `resume${pwd}`, vehicle.name).then((res) => {
         if (res && res.success) {
-          showToast(`⚡ Duplo envio de restabelecimento transmitido via GPRS para ${identifier}! Relé religado.`);
+          showToast(`⚡ Comando de restabelecimento enviado à fila GPRS (Flespi) para ${identifier}. Aguarde a confirmação do rastreador.`);
           setDualDispatchData(prev => prev ? {
             ...prev,
             flespiStatus: `✅ Onda 1 entregue com sucesso! (${res.queuedCount} formatos Coban). Onda 2 de reforço disparada automaticamente para garantir o religamento total do relé.`,
@@ -2311,16 +2289,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
 
   const requestBatteryOptimizationExemption = async () => {
     if (Capacitor.isNativePlatform()) {
-      try {
-        showToast('⚡ Abrindo exceção de Otimização de Bateria... Marque "Sem Restrições" para garantir notificações com o app fechado.');
-        try {
-          window.open('android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', '_system');
-        } catch (e) {
-          window.open('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS', '_system');
-        }
-      } catch (e) {
-        showToast('⚡ No Android: Vá em Configurações > Apps > Rastreador > Bateria > Sem Restrições.');
-      }
+      showToast('⚡ No Android: Vá em Configurações > Apps > Rastreador > Bateria > Sem Restrições para garantir alertas em segundo plano.');
     } else {
       showToast('⚡ Ative a execução em segundo plano para o aplicativo nas configurações do navegador.');
     }
@@ -2943,7 +2912,6 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
     };
 
     const fetchRealTimeFlespi = async () => {
-      if (!Capacitor.isNativePlatform()) return;
       if (isPublicView && linkAccessRef.current !== 'allowed') return;
       try {
         const response = await fetch(`https://flespi.io/gw/devices/all/telemetry/position.latitude,position.longitude,position.speed,position.direction,position.satellites,position.hdop,vehicle.mileage,can.vehicle.mileage,can.odometer,position.mileage,total.mileage,engine.ignition.status,ignition.status,vehicle.ignition.status,can.engine.ignition.status,engine.ignition.on,io.ignition,input.ignition,io.acc,acc.status,din.1,din.2,acc,input.1,input.2,io.1,io.2,ignition,engine.status,ident,timestamp,server.timestamp,battery.level,battery.voltage,external.powersource.voltage,power.voltage,external.powersource.status,alarm.code,event.code,alarm.acc.status,alarm.type`, {
@@ -3175,8 +3143,8 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
               newSettings.initialMileageMeters += (deltaKm * 1000);
             }
 
-            const realSatellites = t['position.satellites']?.value ?? (v.satellites || 12);
-            const realHdop = t['position.hdop']?.value ?? (v.hdop || 0.9);
+            const realSatellites = t['position.satellites']?.value ?? v.satellites;
+            const realHdop = t['position.hdop']?.value ?? v.hdop;
             
             let batteryLevel = t['battery.level']?.value;
             const internalVoltage = t['battery.voltage']?.value;
@@ -3505,7 +3473,6 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
 
     // Sincroniza nome real e calcula KM diário e Hodômetro real diretamente das mensagens GPS do Flespi
     const syncFlespiDevicesAndOdometer = async () => {
-      if (!Capacitor.isNativePlatform()) return;
       try {
         const res = await fetch(`https://flespi.io/gw/devices/all`, {
           headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` }
@@ -4156,7 +4123,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
                   </button>
                   <button 
                     onClick={() => openModal({
-                      id: 'new', iconType: 'car', color: '#3b82f6', name: '', licensePlate: '', status: 'IgnitionOff', trackerNumber: '', phoneNumber: '', speed: 0, fuel: 100, lat: -23.5505 + (Math.random() - 0.5) * 0.05, lng: -46.6333 + (Math.random() - 0.5) * 0.05, sharpTurns: 0, harshBraking: 0, totalMileage: 0, dailyMileage: 0,
+                      id: 'new', iconType: 'car', color: '#3b82f6', name: '', licensePlate: '', status: 'IgnitionOff', trackerNumber: '', phoneNumber: '', speed: 0, fuel: 0, lat: 0, lng: 0, sharpTurns: 0, harshBraking: 0, totalMileage: 0, dailyMileage: 0,
                       settings: {
                         ...DEFAULT_VEHICLE_SETTINGS
                       }
@@ -4321,15 +4288,19 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                      {v.speed >= 10 && (
-                        <span className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded flex items-center gap-1 ${
-                        v.speed > (v.settings?.smartSpeedMode ? (v.settings?.detectedRoadSpeed || 60) : (v.settings?.speedLimit || 60))
-                          ? 'bg-red-100 text-red-700 border border-red-300 animate-pulse'
-                          : 'bg-blue-50 text-blue-700 border border-blue-100'
-                       }`}>
-                          ⚡ {Math.round(v.speed)} km/h
-                        </span>
-                      )}
+                      {v.speed >= 10 && (() => {
+                        const activeLimit = v.settings?.smartSpeedMode ? v.settings?.detectedRoadSpeed : v.settings?.speedLimit;
+                        const isOverLimit = typeof activeLimit === 'number' && activeLimit > 0 && v.speed > activeLimit;
+                        return (
+                          <span className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded flex items-center gap-1 ${
+                            isOverLimit
+                              ? 'bg-red-100 text-red-700 border border-red-300 animate-pulse'
+                              : 'bg-blue-50 text-blue-700 border border-blue-100'
+                          }`}>
+                            ⚡ {Math.round(v.speed)} km/h
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>

@@ -1,4 +1,5 @@
 // Real Reverse Geocoding Service with OpenStreetMap Nominatim & Photon + Road Speed Limit Detection + Caching
+import { Capacitor } from '@capacitor/core';
 
 export interface RoadSpeedInfo {
   speedLimit: number;
@@ -290,6 +291,11 @@ export async function getRealAddress(lat: number, lng: number): Promise<string> 
     return pendingRequests[key];
   }
 
+  // Keep web preview 100% offline: never query external geocoders outside native APK
+  if (!Capacitor.isNativePlatform()) {
+    return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  }
+
   const promise = (async () => {
     // 1. Primary: OpenStreetMap Nominatim Reverse Geocoding
     try {
@@ -362,9 +368,9 @@ export async function getRealAddress(lat: number, lng: number): Promise<string> 
 /**
  * Fetches real road speed limit by satellite coordinate asynchronously.
  */
-export async function getRealRoadSpeedLimit(lat: number, lng: number, vehicleType?: string): Promise<RoadSpeedInfo> {
+export async function getRealRoadSpeedLimit(lat: number, lng: number, vehicleType?: string): Promise<RoadSpeedInfo | null> {
   if (!lat || !lng || (lat === 0 && lng === 0)) {
-    return { speedLimit: 60, roadName: 'GPS Desconhecido', roadType: 'Padrão (60 km/h)' };
+    return null;
   }
 
   const key = getCoordKey(lat, lng);
@@ -373,14 +379,24 @@ export async function getRealRoadSpeedLimit(lat: number, lng: number, vehicleTyp
     return cached;
   }
 
+  // Keep web preview 100% offline: never query external geocoders or cache guessed limits
+  if (!Capacitor.isNativePlatform()) {
+    const cachedAddr = addressCache[key];
+    if (cachedAddr && !cachedAddr.startsWith('Lat:')) {
+      const parts = cachedAddr.split(',');
+      return determineRoadSpeedLimit(parts[0] || '', undefined, undefined, vehicleType);
+    }
+    return null;
+  }
+
   if (pendingSpeedRequests[key]) {
     return pendingSpeedRequests[key];
   }
 
-  const promise = (async () => {
+  const promise = (async (): Promise<RoadSpeedInfo | null> => {
     // 1. If address already exists in cache, deduce from it
     const cachedAddr = addressCache[key];
-    if (cachedAddr) {
+    if (cachedAddr && !cachedAddr.startsWith('Lat:')) {
       const parts = cachedAddr.split(',');
       const candidateName = parts[0] || '';
       const deduced = determineRoadSpeedLimit(candidateName, undefined, undefined, vehicleType);
@@ -399,17 +415,11 @@ export async function getRealRoadSpeedLimit(lat: number, lng: number, vehicleTyp
       return updated;
     }
 
-    const fallback: RoadSpeedInfo = {
-      speedLimit: 50,
-      roadName: 'Via Urbana',
-      roadType: 'Avenida / Via Urbana (50 km/h)'
-    };
-    roadSpeedCache[key] = fallback;
-    saveCache();
-    return fallback;
+    // Do NOT fabricate or cache a fake 50 km/h limit when lookup fails
+    return null;
   })();
 
-  pendingSpeedRequests[key] = promise;
+  pendingSpeedRequests[key] = promise as Promise<RoadSpeedInfo>;
   try {
     const result = await promise;
     return result;

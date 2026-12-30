@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Mic, MicOff, Volume2, VolumeX, Disc, Play, Pause, Download, Plus, Trash2, Search, Filter, FileText, Calendar, CheckCircle2, ShieldCheck, Car, PhoneCall, Phone, PhoneOff, RefreshCw, AlertCircle, Clock, Save, FileSpreadsheet, ArrowLeft } from 'lucide-react';
 import { Vehicle } from '../types';
-import { playDtmfTone, playRingbackTone, startRingbackLoop, stopRingbackLoop, playAmbientNoise, unlockAudio } from '../lib/audioService';
+import { playDtmfTone } from '../lib/audioService';
 import { collection, doc } from 'firebase/firestore';
 import { safeSetDoc, safeDeleteDoc, safeOnSnapshot } from '../utils/firestoreWrapper';
 import { db, cleanFirestoreData, isFirestoreEnabled } from '../lib/firebase';
@@ -38,20 +38,17 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
   const [newNoteCategory, setNewNoteCategory] = useState<'rotina' | 'alerta' | 'seguranca' | 'manutencao'>('rotina');
   const [showAddModal, setShowAddModal] = useState(false);
 
-  // Softphone In-App Dialer state inside Registrador
-  const [dialerNumber, setDialerNumber] = useState<string>('+5511954125793');
+  // Real carrier dialer state inside Registrador
+  const [dialerNumber, setDialerNumber] = useState<string>('');
   const [softphoneState, setSoftphoneState] = useState<'idle' | 'calling' | 'connected'>('idle');
   const [listenTimer, setListenTimer] = useState(0);
-  const [volumeLevel, setVolumeLevel] = useState(100);
-  const [isSpeakerphone, setIsSpeakerphone] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
   const [realtimeNote, setRealtimeNote] = useState('');
-  const stopAmbientAudioRef = React.useRef<any>(null);
+  const audioPlayerRef = React.useRef<HTMLAudioElement | null>(null);
 
   const formatWithBrazilCode = (raw: string) => {
-    if (!raw) return '+5511954125793';
+    if (!raw) return '';
     const clean = raw.replace(/[^0-9]/g, '');
-    if (!clean) return '+55';
+    if (!clean) return '';
     if (clean.startsWith('55')) {
       return `+${clean}`;
     }
@@ -81,47 +78,19 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
   };
 
   const handleStartSoftphoneCall = () => {
-    unlockAudio();
     const formattedNum = formatWithBrazilCode(dialerNumber);
+    if (!formattedNum) {
+      if (showToast) showToast('⚠️ Digite ou selecione um número de chip válido antes de discar.');
+      return;
+    }
     setDialerNumber(formattedNum);
-    setSoftphoneState('calling');
-    startRingbackLoop();
-    if (showToast) showToast(`📞 Discando via Discador do Aplicativo para ${formattedNum}...`);
-    setTimeout(() => {
-      stopRingbackLoop();
-      setSoftphoneState('connected');
-      if (!stopAmbientAudioRef.current) {
-        stopAmbientAudioRef.current = playAmbientNoise(volumeLevel / 100, isSpeakerphone);
-      }
-      if (showToast) showToast(`🟢 Chamada conectada com ${formattedNum}! Transmissão de áudio da cabine ativa.`);
-    }, 2800);
-  };
-
-  const toggleSpeakerphone = () => {
-    const nextVal = !isSpeakerphone;
-    setIsSpeakerphone(nextVal);
-    const targetVol = nextVal ? Math.max(300, volumeLevel) : volumeLevel;
-    if (nextVal) setVolumeLevel(targetVol);
-
-    if (stopAmbientAudioRef.current && stopAmbientAudioRef.current.setVolume) {
-      stopAmbientAudioRef.current.setVolume(targetVol / 100, nextVal);
-    }
-    if (showToast) {
-      showToast(nextVal ? '📢 Viva-Voz Ativado! Áudio amplificado no alto-falante.' : '🎧 Modo Fone/Normal Ativado.');
-    }
+    if (showToast) showToast(`📲 Abrindo discador do dispositivo para ${formattedNum}...`);
+    window.location.href = `tel:${formattedNum}`;
   };
 
   const handleEndSoftphoneCall = () => {
-    stopRingbackLoop();
     setSoftphoneState('idle');
-    if (stopAmbientAudioRef.current) {
-      try {
-        if (typeof stopAmbientAudioRef.current === 'function') stopAmbientAudioRef.current();
-        else if (stopAmbientAudioRef.current.stop) stopAmbientAudioRef.current.stop();
-      } catch (e) {}
-      stopAmbientAudioRef.current = null;
-    }
-    if (showToast) showToast('🔴 Chamada do Discador In-App encerrada.');
+    if (showToast) showToast('🔴 Chamada encerrada.');
   };
 
   const handleSaveAggregationFromDialer = () => {
@@ -132,24 +101,28 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
     const matchedVeh = vehicles.find(v => v.phoneNumber?.includes(dialerNumber) || v.trackerNumber?.includes(dialerNumber)) || vehicles[0];
     const newEntry: AudioRecordEntry = {
       id: `rec_${Date.now()}`,
-      vehicleId: matchedVeh?.id || 'v1',
-      vehicleName: matchedVeh?.name || 'Veículo em Escuta',
-      licensePlate: matchedVeh?.licensePlate || 'CAB-2026',
+      vehicleId: matchedVeh?.id || '',
+      vehicleName: matchedVeh?.name || 'Sem veículo vinculado',
+      licensePlate: matchedVeh?.licensePlate || undefined,
       timestamp: new Date().toLocaleString('pt-BR'),
-      durationSeconds: listenTimer > 0 ? listenTimer : 45,
+      durationSeconds: listenTimer > 0 ? listenTimer : 0,
       notes: realtimeNote,
       category: 'rotina',
       status: 'concluido',
       operatorName: 'Discador In-App'
     };
 
-    safeSetDoc(doc(db, 'registrador_records', newEntry.id), cleanFirestoreData(newEntry)).catch(err => {
-      console.error('Error saving record to cloud:', err);
-    });
+    if (isFirestoreEnabled) {
+      safeSetDoc(doc(db, 'registrador_records', newEntry.id), cleanFirestoreData(newEntry)).catch(err => {
+        console.error('Error saving record to cloud:', err);
+      });
+    }
 
     setRecords(prev => [newEntry, ...prev]);
     setRealtimeNote('');
-    if (showToast) showToast('💾 Agregação salva com sucesso na nuvem!');
+    if (showToast) {
+      showToast(isFirestoreEnabled ? '💾 Agregação salva na nuvem!' : '💾 Agregação salva localmente (preview offline).');
+    }
   };
 
 
@@ -201,29 +174,41 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
     const veh = vehicles.find(v => v.id === newNoteVehicle) || vehicles[0];
     const newEntry: AudioRecordEntry = {
       id: `rec_${Date.now()}`,
-      vehicleId: veh?.id || 'v1',
-      vehicleName: veh?.name || 'Veículo Registrado',
-      licensePlate: veh?.licensePlate || 'REG-2026',
+      vehicleId: veh?.id || '',
+      vehicleName: veh?.name || 'Sem veículo vinculado',
+      licensePlate: veh?.licensePlate || undefined,
       timestamp: new Date().toLocaleString('pt-BR'),
-      durationSeconds: Math.floor(Math.random() * 120) + 30,
+      durationSeconds: 0,
       notes: newNoteText,
       category: newNoteCategory,
       status: 'concluido',
       operatorName: 'Gestor da Frota'
     };
 
-    safeSetDoc(doc(db, 'registrador_records', newEntry.id), cleanFirestoreData(newEntry)).catch(err => {});
+    if (isFirestoreEnabled) {
+      safeSetDoc(doc(db, 'registrador_records', newEntry.id), cleanFirestoreData(newEntry)).catch(err => {
+        console.error('Error saving record to cloud:', err);
+      });
+    }
 
     setRecords(prev => [newEntry, ...prev]);
     setNewNoteText('');
     setShowAddModal(false);
-    if (showToast) showToast('✅ Nova agregação salva na nuvem com sucesso!');
+    if (showToast) {
+      showToast(isFirestoreEnabled ? '✅ Nova agregação salva na nuvem!' : '✅ Nova agregação salva localmente (preview offline).');
+    }
   };
 
   const handleDeleteRecord = (id: string) => {
-    safeDeleteDoc(doc(db, 'registrador_records', id)).catch(err => {});
+    if (isFirestoreEnabled) {
+      safeDeleteDoc(doc(db, 'registrador_records', id)).catch(err => {
+        console.error('Error deleting record from cloud:', err);
+      });
+    }
     setRecords(prev => prev.filter(r => r.id !== id));
-    if (showToast) showToast('🗑️ Registro removido da nuvem.');
+    if (showToast) {
+      showToast(isFirestoreEnabled ? '🗑️ Registro removido da nuvem.' : '🗑️ Registro removido localmente (preview offline).');
+    }
   };
 
   const handleExportCSV = () => {
@@ -335,15 +320,15 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 mb-4 pb-4 border-b border-slate-800">
           <div>
             <h2 className="text-lg font-bold flex items-center gap-2 text-white">
-              <PhoneCall className="w-5 h-5 text-emerald-400 animate-pulse" />
-              <span>Discador do Aplicativo (Softphone In-App)</span>
+              <PhoneCall className="w-5 h-5 text-emerald-400" />
+              <span>Discador para Escuta via Operadora</span>
             </h2>
             <p className="text-xs text-indigo-300">
-              Efetue chamadas e escutas diretamente pelo navegador, sem passar pelo telefone celular.
+              Inicia a chamada real pela operadora do dispositivo para o chip do rastreador. O navegador não suporta captura direta de áudio GSM sem telefonia.
             </p>
           </div>
-          <span className="bg-emerald-500/20 text-emerald-300 text-xs px-3 py-1 rounded-full font-bold border border-emerald-500/30">
-            Conexão Direta Ativa
+          <span className="bg-slate-800 text-slate-300 text-xs px-3 py-1 rounded-full font-bold border border-slate-700">
+            Chamada Real (tel:)
           </span>
         </div>
 
@@ -385,48 +370,25 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
               ))}
             </div>
 
-            {/* Botão Principal de Discar */}
+            {/* Botão Principal de Chamada Real */}
             <div className="flex flex-col gap-2">
-              {softphoneState === 'idle' ? (
-                <button
-                  type="button"
-                  onClick={handleStartSoftphoneCall}
-                  className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
-                >
-                  <PhoneCall className="w-5 h-5 animate-bounce" />
-                  <span>📞 Discar no Aplicativo (Simulador HD)</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleEndSoftphoneCall}
-                  className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
-                >
-                  <PhoneOff className="w-5 h-5" />
-                  <span>🔴 Encerrar Chamada</span>
-                </button>
-              )}
-
-              {/* Botão de Chamada Real por Celular / Operadora (tel:) */}
-              <a
-                href={`tel:${dialerNumber}`}
-                onClick={() => {
-                  if (showToast) showToast(`📲 Abrindo discador do celular para ${dialerNumber}...`);
-                }}
-                className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold py-2.5 px-4 rounded-xl shadow transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider border border-blue-400/40 cursor-pointer text-center no-underline"
+              <button
+                type="button"
+                onClick={handleStartSoftphoneCall}
+                className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
               >
-                <PhoneCall className="w-4 h-4" />
-                <span>📱 Ligar de Verdade para o Celular ({dialerNumber})</span>
-              </a>
+                <PhoneCall className="w-5 h-5" />
+                <span>{dialerNumber ? `Ligar via Operadora (${dialerNumber})` : 'Informe o número para ligar'}</span>
+              </button>
             </div>
 
             {/* Atalhos Rápidos com código de país +55 */}
-            {vehicles.length > 0 && (
+            {vehicles.some(v => Boolean(v.phoneNumber && v.phoneNumber.trim())) && (
               <div className="mt-3 pt-3 border-t border-slate-800">
                 <span className="text-[10px] uppercase font-bold text-indigo-300 block mb-1.5">Discar para Veículo com +55:</span>
                 <div className="flex flex-wrap gap-1.5">
-                  {vehicles.map(v => {
-                    const num = formatWithBrazilCode(v.phoneNumber || v.trackerNumber || '11954125793');
+                  {vehicles.filter(v => Boolean(v.phoneNumber && v.phoneNumber.trim())).map(v => {
+                    const num = formatWithBrazilCode(v.phoneNumber);
                     return (
                       <button
                         key={v.id}
@@ -450,111 +412,19 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
 
           {/* Coluna de Status da Chamada, Monitor de Áudio & Agregação In-App */}
           <div className="lg:col-span-7 space-y-4">
-            {/* Monitor de Áudio HD */}
+            {/* Aviso técnico sobre áudio GSM real */}
             <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800">
               <div className="flex items-center justify-between text-xs text-indigo-300 font-bold mb-2">
                 <span className="flex items-center gap-1.5">
-                  <Volume2 className="w-4 h-4 text-emerald-400" /> Transmissão de Áudio da Cabine
+                  <Volume2 className="w-4 h-4 text-amber-400" /> Áudio de Chamada GSM
                 </span>
-                <span className="text-emerald-400 font-mono font-bold">
-                  {Math.floor(listenTimer / 60).toString().padStart(2, '0')}:{(listenTimer % 60).toString().padStart(2, '0')}
+                <span className="text-[10px] text-slate-400 font-semibold uppercase">
+                  Via operadora
                 </span>
               </div>
-
-              {/* Status Indicator */}
-              {softphoneState === 'calling' && (
-                <div className="bg-amber-950/80 border border-amber-500/40 text-amber-300 rounded-xl p-3 text-xs flex items-center gap-2 mb-3 animate-pulse">
-                  <Phone className="w-4 h-4 animate-bounce" />
-                  <span>Discando via VoIP In-App para <strong>{dialerNumber}</strong>... Aguarde o tom de atendimento.</span>
-                </div>
-              )}
-
-              {softphoneState === 'connected' && (
-                <div className="bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 rounded-xl p-3 text-xs flex items-center gap-2 mb-3">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0"></span>
-                  <span>🟢 Conectado! Microfone da cabine captando áudio ao vivo sem passar pelo telefone celular.</span>
-                </div>
-              )}
-
-              {/* Equalizador de Áudio Visual */}
-              <div className="flex items-center justify-center gap-1.5 h-8 bg-slate-900 rounded-xl p-2 mb-3">
-                {[...Array(16)].map((_, i) => (
-                  <div
-                    key={i}
-                    className={`w-1.5 rounded-full transition-all ${softphoneState === 'connected' ? 'bg-emerald-400 animate-bounce' : 'bg-slate-700'}`}
-                    style={{
-                      height: softphoneState === 'connected' ? `${Math.floor(Math.random() * 22 + 6)}px` : '4px',
-                      animationDelay: `${i * 0.05}s`
-                    }}
-                  />
-                ))}
+              <div className="bg-slate-900 border border-slate-800 text-slate-300 rounded-xl p-3 text-xs leading-relaxed">
+                O navegador/app não intercepta áudio de chamadas da operadora GSM e não possui controle de volume ou viva-voz sobre a ligação. Use o botão ao lado para realizar a ligação real pelo discador do aparelho e registre abaixo suas anotações.
               </div>
-
-              {/* Volume Slider com Super Volume Turbo (0% a 400%) */}
-              <div className="bg-slate-900 p-3 rounded-xl border border-slate-800 mb-3">
-                <div className="flex items-center justify-between text-xs text-indigo-200 mb-1">
-                  <span className="flex items-center gap-1.5 font-semibold">
-                    {volumeLevel === 0 ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-                    <span>Volume da Escuta (Cabine):</span>
-                  </span>
-                  <span className="font-mono text-emerald-300 font-bold bg-slate-950 px-2 py-0.5 rounded border border-slate-700">
-                    {volumeLevel}% {volumeLevel > 200 ? '⚡ TURBO' : ''}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="400"
-                  step="5"
-                  value={volumeLevel}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setVolumeLevel(val);
-                    if (stopAmbientAudioRef.current && stopAmbientAudioRef.current.setVolume) {
-                      stopAmbientAudioRef.current.setVolume(val / 100, isSpeakerphone);
-                    }
-                  }}
-                  className="w-full accent-emerald-400 h-2 bg-slate-950 rounded-lg cursor-pointer mb-2"
-                />
-
-                {/* Atalhos de Ganho do Volume */}
-                <div className="flex items-center justify-between gap-1.5 pt-1">
-                  {[100, 200, 300, 400].map(vol => (
-                    <button
-                      key={vol}
-                      type="button"
-                      onClick={() => {
-                        setVolumeLevel(vol);
-                        if (stopAmbientAudioRef.current && stopAmbientAudioRef.current.setVolume) {
-                          stopAmbientAudioRef.current.setVolume(vol / 100, isSpeakerphone);
-                        }
-                        if (showToast) showToast(`🔊 Volume ajustado para ${vol}%`);
-                      }}
-                      className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-all ${
-                        volumeLevel === vol 
-                          ? 'bg-emerald-500 text-slate-950 border border-emerald-300 shadow-xs' 
-                          : 'bg-slate-950 text-indigo-300 hover:text-white hover:bg-slate-800'
-                      }`}
-                    >
-                      {vol}% {vol === 400 ? '🚀 MAX' : ''}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Botão Especial VIVA-VOZ (Alto-Falante Amplificado) */}
-              <button
-                type="button"
-                onClick={toggleSpeakerphone}
-                className={`w-full py-2.5 px-3 rounded-xl font-extrabold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md border ${
-                  isSpeakerphone 
-                    ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-slate-950 border-amber-300 animate-pulse' 
-                    : 'bg-indigo-900/80 hover:bg-indigo-800 text-amber-300 border-amber-500/40'
-                }`}
-              >
-                <Volume2 className={`w-4 h-4 ${isSpeakerphone ? 'animate-bounce text-slate-950' : 'text-amber-400'}`} />
-                <span>📢 {isSpeakerphone ? 'VIVA-VOZ ATIVADO (ALTO-FALANTE 2.5X)' : 'ATIVAR MODO VIVA-VOZ (ALTO-FALANTE)'}</span>
-              </button>
             </div>
 
             {/* Bloco de Agregação Direta In-App */}
@@ -703,27 +573,47 @@ export default function RegistradorModule({ vehicles = [], onOpenListenModal, sh
                   </div>
                 </div>
 
-                {/* Reprodutor de Áudio Simulado In-App e Ações */}
+                {/* Reprodutor de Áudio Real (somente quando audioUrl existir) */}
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => {
-                      if (isPlayingId === rec.id) {
-                        setIsPlayingId(null);
-                        if (showToast) showToast('⏸️ Reprodução de áudio pausada.');
-                      } else {
-                        setIsPlayingId(rec.id);
-                        if (showToast) showToast(`▶️ Reproduzindo áudio da agregação de ${rec.vehicleName}...`);
-                      }
-                    }}
-                    className={`font-semibold text-xs py-2 px-3 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer border ${
-                      isPlayingId === rec.id
-                        ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 animate-pulse'
-                        : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
-                    }`}
-                  >
-                    {isPlayingId === rec.id ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    <span>{isPlayingId === rec.id ? 'Pausar Áudio' : 'Ouvir Áudio'}</span>
-                  </button>
+                  {rec.audioUrl ? (
+                    <button
+                      onClick={() => {
+                        if (isPlayingId === rec.id) {
+                          audioPlayerRef.current?.pause();
+                          setIsPlayingId(null);
+                        } else {
+                          if (audioPlayerRef.current) {
+                            audioPlayerRef.current.pause();
+                          }
+                          const audio = new Audio(rec.audioUrl);
+                          audioPlayerRef.current = audio;
+                          audio.onended = () => setIsPlayingId(null);
+                          audio.onerror = () => {
+                            setIsPlayingId(null);
+                            if (showToast) showToast('⚠️ Não foi possível reproduzir o arquivo de áudio.');
+                          };
+                          audio.play().then(() => {
+                            setIsPlayingId(rec.id);
+                          }).catch(() => {
+                            setIsPlayingId(null);
+                            if (showToast) showToast('⚠️ Falha ao iniciar reprodução do áudio.');
+                          });
+                        }
+                      }}
+                      className={`font-semibold text-xs py-2 px-3 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer border ${
+                        isPlayingId === rec.id
+                          ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
+                          : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                      }`}
+                    >
+                      {isPlayingId === rec.id ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      <span>{isPlayingId === rec.id ? 'Pausar Áudio' : 'Ouvir Áudio'}</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11px] font-medium text-gray-400 bg-gray-100 border border-gray-200 py-2 px-3 rounded-xl">
+                      Sem áudio anexado
+                    </span>
+                  )}
 
                   <button
                     onClick={() => {

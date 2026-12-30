@@ -353,7 +353,7 @@ export default function NotificationCenterModule({
                       <div className="p-2 bg-blue-100 text-blue-700 rounded-xl font-bold">🚘</div>
                       <div>
                         <strong className="block text-sm font-black text-gray-900">{activeVehicle.name}</strong>
-                        <span className="text-xs text-gray-500 font-mono font-semibold">{activeVehicle.licensePlate || 'GRA-2026'} • {activeVehicle.trackerNumber || 'IMEI Registrado'}</span>
+                        <span className="text-xs text-gray-500 font-mono font-semibold">{activeVehicle.licensePlate || 'Sem placa'} • {activeVehicle.trackerNumber || 'Sem IMEI'}</span>
                       </div>
                     </div>
                     <span className="text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1 rounded-full">

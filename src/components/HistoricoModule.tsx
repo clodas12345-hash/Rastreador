@@ -535,8 +535,8 @@ export default function HistoricoModule({
     const sampled: Array<{
       time: string;
       speed: number;
-      voltage: number;
-      altitude: number;
+      voltage: number | null;
+      altitude: number | null;
       ignition: number;
     }> = [];
 
@@ -558,8 +558,8 @@ export default function HistoricoModule({
       sampled.push({
         time: timeLabel,
         speed: Math.round(pt.speed || 0),
-        voltage: pt.batteryVoltage ? Number(pt.batteryVoltage.toFixed(1)) : 12.6,
-        altitude: pt.altitude || 720,
+        voltage: typeof pt.batteryVoltage === 'number' && pt.batteryVoltage > 0 ? Number(pt.batteryVoltage.toFixed(1)) : null,
+        altitude: typeof pt.altitude === 'number' ? pt.altitude : null,
         ignition: pt.ignition ? 1 : 0
       });
     }
@@ -829,7 +829,7 @@ export default function HistoricoModule({
               String(formatDuration(d.idleTimeMs || 0)),
               `${Number(d.maxSpeed || 0).toFixed(1)} km/h`,
               `${Number(d.harshEvents || 0)} ev`,
-              d.minBattery && d.maxBattery ? `${d.minBattery}V / ${d.maxBattery}V` : '12.6V'
+              d.minBattery && d.maxBattery ? `${d.minBattery}V / ${d.maxBattery}V` : 'N/D'
             ]);
 
             // Linha de Subtotal do Mês
@@ -900,12 +900,12 @@ export default function HistoricoModule({
       doc.text(`${sectionNumHardware}. SENSORES DE HARDWARE, BATERIA E CONSUMO ESTIMADO`, 14, currentY3);
 
       const hardwareSummary = [
-        ['Saúde Geral da Bateria', `${report.stats?.batteryHealthStatus || 'Normal'}`],
-        ['Tensão Mínima da Bateria (Partida/Repouso)', `${report.stats?.minBatteryVoltage || 12.2} V`],
-        ['Tensão Máxima (Alternador em Carga)', `${report.stats?.maxBatteryVoltage || 14.1} V`],
+        ['Saúde Geral da Bateria', report.stats?.minBatteryVoltage != null ? `${report.stats?.batteryHealthStatus || 'N/D'}` : 'N/D (sem leitura de tensão)'],
+        ['Tensão Mínima da Bateria (Partida/Repouso)', report.stats?.minBatteryVoltage != null ? `${report.stats.minBatteryVoltage} V` : 'N/D'],
+        ['Tensão Máxima (Alternador em Carga)', report.stats?.maxBatteryVoltage != null ? `${report.stats.maxBatteryVoltage} V` : 'N/D'],
         ['Chave Ligada sem Partida (Consumo Parado)', `${report.stats?.batteryDrainMinutes || 0} minutos`],
-        ['Satélites GPS Visíveis (Média / Mínimo)', report.stats?.avgSatellites ? `${report.stats.avgSatellites} satélites (mín: ${report.stats?.minSatellites || report.stats.avgSatellites})` : 'Sinal GPS Ativo (Conectado)'],
-        ['Altitude / Relevo do Trajeto', report.stats?.minAltitude !== undefined && report.stats?.maxAltitude !== undefined ? `Min: ${report.stats.minAltitude}m | Max: ${report.stats.maxAltitude}m` : 'Topografia da rota'],
+        ['Satélites GPS Visíveis (Média / Mínimo)', report.stats?.avgSatellites ? `${report.stats.avgSatellites} satélites (mín: ${report.stats?.minSatellites || report.stats.avgSatellites})` : 'N/D'],
+        ['Altitude / Relevo do Trajeto', report.stats?.minAltitude !== undefined && report.stats?.maxAltitude !== undefined ? `Min: ${report.stats.minAltitude}m | Max: ${report.stats.maxAltitude}m` : 'N/D'],
         ['Estimativa de Combustível Consumido', `${report.stats?.fuelConsumedLiters || 0} Litros`]
       ];
 
@@ -927,11 +927,11 @@ export default function HistoricoModule({
         doc.text('AUDITORIA DE VARREDURA PROFUNDA (DEEP SCAN FLESPI)', 14, currentYDeep);
 
         const deepScanSummary = [
-          ['Status da Varredura', 'Concluída com Sucesso (100% dos Pacotes Decodificados)'],
+          ['Status da Varredura', 'Concluída (100% dos pacotes recebidos no período)'],
           ['Pacotes Brutos Analisados', `${report.stats.rawPacketsCount || report.points.length} frames telemétricos`],
-          ['Fidelidade do Sinal GPS', `${report.stats.gpsSignalFidelity || 98}% de precisão submétrica`],
-          ['Micro-Paradas Detectadas', `${report.stats.microStopsCount || 0} paradas rápidas / entregas (< 5 min)`],
-          ['Varredura Giroscópica / Inercial', 'Ativa com detecção de curvas de alta sensibilidade']
+          ['Qualidade do Sinal GPS (HDOP ≤ 1.5 / ≥ 8 sat.)', `${report.stats.gpsSignalFidelity ?? 0}% dos pacotes`],
+          ['Micro-Paradas Detectadas', `${report.stats.microStopsCount || 0} paradas rápidas (< 5 min)`],
+          ['Análise de Eventos', 'Frenagens, acelerações e curvas calculadas pela telemetria']
         ];
 
         runTable({
@@ -1253,7 +1253,7 @@ export default function HistoricoModule({
                     📡 <strong className="text-white">{report.stats.rawPacketsCount || report.points.length}</strong> frames decodificados
                   </span>
                   <span className="bg-white/10 px-2.5 py-1 rounded-lg border border-white/10 text-emerald-300">
-                    🎯 <strong className="text-white">{report.stats.gpsSignalFidelity || 98}%</strong> fidelidade métrica
+                    🎯 <strong className="text-white">{report.stats.gpsSignalFidelity ?? 0}%</strong> sinal GPS preciso
                   </span>
                   <span className="bg-white/10 px-2.5 py-1 rounded-lg border border-white/10 text-amber-300">
                     🛑 <strong className="text-white">{report.stats.microStopsCount || 0}</strong> micro-paradas
@@ -1591,7 +1591,7 @@ export default function HistoricoModule({
                     report.stats?.batteryHealthStatus === 'Atenção' ? 'bg-amber-200 text-amber-900' :
                     'bg-rose-200 text-rose-900'
                   }`}>
-                    {report.stats?.batteryHealthStatus || 'Normal'}
+                    {report.stats?.minBatteryVoltage != null ? (report.stats?.batteryHealthStatus || 'Normal') : 'Sem leitura'}
                   </span>
                 </div>
 
@@ -1599,16 +1599,18 @@ export default function HistoricoModule({
                   <div className="bg-white/80 rounded-lg p-2.5 border border-black/5">
                     <span className="text-[10px] text-gray-500 font-semibold uppercase block">Tensão Mínima</span>
                     <span className="text-base font-bold text-gray-900">
-                      {report.stats?.minBatteryVoltage ? `${report.stats.minBatteryVoltage}V` : '12.2V'}
+                      {report.stats?.minBatteryVoltage != null ? `${report.stats.minBatteryVoltage}V` : 'N/D'}
                     </span>
                     <span className="text-[9px] text-gray-400 block mt-0.5">Em repouso / partida</span>
                   </div>
                   <div className="bg-white/80 rounded-lg p-2.5 border border-black/5">
                     <span className="text-[10px] text-gray-500 font-semibold uppercase block">Tensão Máxima</span>
                     <span className="text-base font-bold text-gray-900">
-                      {report.stats?.maxBatteryVoltage ? `${report.stats.maxBatteryVoltage}V` : '14.1V'}
+                      {report.stats?.maxBatteryVoltage != null ? `${report.stats.maxBatteryVoltage}V` : 'N/D'}
                     </span>
-                    <span className="text-[9px] text-emerald-600 font-medium block mt-0.5">Alternador carregando</span>
+                    <span className="text-[9px] text-emerald-600 font-medium block mt-0.5">
+                      {report.stats?.maxBatteryVoltage != null ? 'Alternador / pico registrado' : 'Sem leitura de tensão'}
+                    </span>
                   </div>
                   <div className="bg-white/80 rounded-lg p-2.5 border border-black/5 col-span-2 sm:col-span-1">
                     <span className="text-[10px] text-gray-500 font-semibold uppercase block">Chave Ligada s/ Partida</span>
@@ -1625,13 +1627,17 @@ export default function HistoricoModule({
                   <div className="flex items-start gap-2 text-xs bg-rose-100/70 p-2.5 rounded-lg border border-rose-200 text-rose-900">
                     <AlertOctagon className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     <div>
-                      <strong>Alerta de consumo excessivo:</strong> O veículo registrou chave ligada sem partida ou queda para {report.stats.minBatteryVoltage || 11.8}V (risco de descarregar a bateria se permanecer ligado sem o motor).
+                      <strong>Alerta de consumo excessivo:</strong> O veículo registrou chave ligada sem partida ou queda para {report.stats.minBatteryVoltage ?? 'baixa'}V (risco de descarregar a bateria se permanecer ligado sem o motor).
                     </div>
                   </div>
-                ) : (
+                ) : report.stats?.minBatteryVoltage != null ? (
                   <div className="flex items-center gap-2 text-xs bg-emerald-100/70 p-2.5 rounded-lg border border-emerald-200 text-emerald-900">
                     <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <span>Nenhuma descarga excessiva detectada. Bateria e sistema de carga operando de forma saudável.</span>
+                    <span>Nenhuma descarga excessiva detectada. Tensão dentro da faixa normal nos pacotes recebidos.</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs bg-slate-100 p-2.5 rounded-lg border border-slate-200 text-slate-700">
+                    <span>O rastreador não enviou leituras de tensão externa (12V) neste período.</span>
                   </div>
                 )}
               </div>
@@ -1793,7 +1799,7 @@ export default function HistoricoModule({
                                       )}
                                     </td>
                                     <td className="py-2.5 px-3 text-gray-700 font-mono text-[11px] whitespace-nowrap">
-                                      {day.minBattery && day.maxBattery ? `${day.minBattery}V / ${day.maxBattery}V` : '12.6V'}
+                                      {day.minBattery && day.maxBattery ? `${day.minBattery}V / ${day.maxBattery}V` : 'N/D'}
                                     </td>
                                   </tr>
                                 ))}

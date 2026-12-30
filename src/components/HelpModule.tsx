@@ -220,12 +220,25 @@ export default function HelpModule({
   };
 
   const testContacts = async () => {
-    if ('contacts' in navigator) {
+    const contactsApi = (navigator as any).contacts;
+    if (contactsApi && typeof contactsApi.select === 'function') {
       try {
-        if (showToast) showToast('👥 Acessando contatos para importação de motoristas...');
-        setPermissionStatus(prev => ({ ...prev, contacts: 'granted' }));
-      } catch (e) {}
+        const picked = await contactsApi.select(['name', 'tel'], { multiple: false });
+        const hasAccess = Array.isArray(picked);
+        setPermissionStatus(prev => ({ ...prev, contacts: hasAccess ? 'granted' : 'prompt' }));
+        if (showToast) {
+          showToast(
+            hasAccess && picked.length > 0
+              ? '👥 Acesso à agenda confirmado!'
+              : 'ℹ️ Seletor de contatos aberto (nenhum contato selecionado).'
+          );
+        }
+      } catch (e) {
+        setPermissionStatus(prev => ({ ...prev, contacts: 'denied' }));
+        if (showToast) showToast('⚠️ Acesso aos contatos cancelado ou negado.');
+      }
     } else {
+      setPermissionStatus(prev => ({ ...prev, contacts: 'unsupported' }));
       if (showToast) showToast('⚠️ Seu navegador não suporta acesso a contatos via Web.');
     }
   };
@@ -519,10 +532,10 @@ export default function HelpModule({
               status: item.status || 'Offline',
               trackerNumber: item.trackerNumber || '',
               phoneNumber: item.phoneNumber || '',
-              lat: item.lat ?? -23.5505,
-              lng: item.lng ?? -46.6333,
+              lat: item.lat ?? 0,
+              lng: item.lng ?? 0,
               speed: item.speed || 0,
-              fuel: item.fuel || 100,
+              fuel: item.fuel ?? 0,
               sharpTurns: item.sharpTurns || 0,
               harshBraking: item.harshBraking || 0,
               totalMileage: item.totalMileage || 0,
@@ -882,10 +895,31 @@ export default function HelpModule({
               <div>
                 <h3 className="text-base font-extrabold text-white flex items-center gap-2">
                   <span>Central de Autorizações do Sistema</span>
-                  <span className="text-[10px] bg-emerald-500 text-slate-950 px-2 py-0.5 rounded-full font-black uppercase">Tudo OK ✅</span>
+                  {(() => {
+                    const coreStatuses = [
+                      permissionStatus.geolocation,
+                      permissionStatus.microphone,
+                      permissionStatus.camera,
+                      permissionStatus.notifications,
+                      permissionStatus.storage,
+                    ];
+                    const grantedCount = coreStatuses.filter(s => s === 'granted').length;
+                    const allCoreGranted = grantedCount === coreStatuses.length;
+                    return (
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-black uppercase ${
+                          allCoreGranted
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {allCoreGranted ? 'Tudo OK ✅' : `${grantedCount}/${coreStatuses.length} Autorizadas`}
+                      </span>
+                    );
+                  })()}
                 </h3>
                 <p className="text-xs text-emerald-200/80 mt-0.5">
-                  Verifique e teste rapidamente as permissões de geolocalização (GPS) e microfone (Áudio).
+                  Verifique e teste rapidamente as permissões reais de geolocalização (GPS), microfone, câmera e notificações.
                 </p>
               </div>
             </div>
@@ -1009,20 +1043,33 @@ export default function HelpModule({
             </div>
 
             {/* Música e Áudio */}
-            <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-xl border border-white/10 flex flex-col justify-between space-y-3">
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
-                    <Music className="w-4 h-4" /> Música e áudio
-                  </span>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase bg-emerald-500 text-slate-950`}>
-                    Com Permissão
-                  </span>
+            {(() => {
+              const audioPlaybackReady =
+                typeof window !== 'undefined' &&
+                (typeof Audio !== 'undefined' || 'AudioContext' in window || 'webkitAudioContext' in window);
+              return (
+                <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-xl border border-white/10 flex flex-col justify-between space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
+                        <Music className="w-4 h-4" /> Música e áudio
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase ${
+                          audioPlaybackReady ? 'bg-emerald-500 text-slate-950' : 'bg-gray-500 text-white'
+                        }`}
+                      >
+                        {audioPlaybackReady ? 'Suportado' : 'Indisponível'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-1">Alertas sonoros e sirene via navegador.</p>
+                  </div>
+                  <div className="w-full bg-purple-600/20 text-purple-200 font-bold py-2 px-3 rounded-lg text-[10px] text-center border border-purple-400/20">
+                    {audioPlaybackReady ? 'Reprodução HTML5 Disponível' : 'Sem suporte de áudio'}
+                  </div>
                 </div>
-                <p className="text-[11px] text-slate-300 mt-1">Alertas sonoros e sirene.</p>
-              </div>
-              <div className="w-full bg-emerald-600/30 text-emerald-400 font-bold py-2 px-3 rounded-lg text-[10px] text-center border border-emerald-500/20">Ativo pelo Sistema</div>
-            </div>
+              );
+            })()}
 
             {/* Notificações */}
             <div className="bg-white/10 backdrop-blur-md p-3.5 rounded-xl border border-white/10 flex flex-col justify-between space-y-3">

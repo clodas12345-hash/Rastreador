@@ -71,7 +71,7 @@ export default function FloatingAI({
           };
         }
       } else if (queryLower.includes('motorista') || queryLower.includes('condutor') || queryLower.includes('ranking') || queryLower.includes('cnh')) {
-        replyText = `👤 Você tem **${drivers.length} motorista(s)** cadastrados na frota.\n• Média de pontuação Eco-Driving: **92/100** (Excelente).`;
+        replyText = `👤 Você tem **${drivers.length} motorista(s)** cadastrados na frota. Confira a pontuação real de cada motorista (últimos 30 dias via Flespi) na aba Motoristas.`;
         if (onSelectModule) {
           actionBtn = {
             label: '👤 Abrir Módulo de Motoristas',
@@ -79,7 +79,7 @@ export default function FloatingAI({
           };
         }
       } else if (queryLower.includes('óleo') || queryLower.includes('oleo') || queryLower.includes('manutenção') || queryLower.includes('revisão') || queryLower.includes('pneu')) {
-        replyText = `🔧 O painel de **Manutenção e Troca de Óleo** monitora os ciclos de peças por quilometragem real. Tudo está atualizado com o odômetro do GPS.`;
+        replyText = `🔧 O painel de **Manutenção e Troca de Óleo** acompanha os ciclos registrados com base no odômetro configurado de cada veículo.`;
         if (onSelectModule) {
           actionBtn = {
             label: '🔧 Abrir Quadro de Manutenção',
@@ -87,7 +87,7 @@ export default function FloatingAI({
           };
         }
       } else if (queryLower.includes('bloque') || queryLower.includes('corte') || queryLower.includes('desligar') || queryLower.includes('parar')) {
-        replyText = `🔒 O **Bloqueio Seguro (Safe Block)** aguarda a ignição desligar para cortar a bomba de combustível de forma 100% segura sem sobravoltagem na via.`;
+        replyText = `🔒 O **Bloqueio Seguro (Safe Block)** aguarda a ignição desligar ou velocidade baixa para enviar o comando \`stop\` via GPRS/SMS.`;
         if (onSelectModule) {
           actionBtn = {
             label: '⚙️ Abrir Terminal de Ferramentas',
@@ -95,7 +95,8 @@ export default function FloatingAI({
           };
         }
       } else {
-        replyText = `🤖 Entendido! Analisei a telemetria dos ${vehicles.length} veículos em tempo real. Como posso te ajudar agora? (Você pode perguntar sobre motoristas, troca de óleo, localização ou bloqueios).`;
+        const onlineCount = vehicles.filter(v => v.status !== 'Offline').length;
+        replyText = `🤖 Frota atual: **${vehicles.length} veículo(s)** (**${onlineCount} online**). Pergunte sobre frota, motoristas, manutenção ou bloqueio para abrir o módulo correspondente.`;
       }
 
       setMessages(prev => [...prev, { role: 'assistant', content: replyText, actionBtn }]);

@@ -1,14 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { doc } from 'firebase/firestore';
 import { safeSetDoc, safeGetDoc } from '../utils/firestoreWrapper';
-import { db } from '../lib/firebase';
+import { db, cleanFirestoreData, isFirestoreEnabled } from '../lib/firebase';
 import { 
   MapPin, Sliders, Lock, Target, Settings, Route, FileText, MoreHorizontal, X, Save, 
   Wrench, Gauge, Bell, Cpu, Volume2, VolumeX, Mic, MicOff, Disc, Download, Phone, 
   PhoneOff, PhoneCall, MessageSquare, ArrowLeft, Battery, BatteryCharging, Zap, Sparkles, 
   CheckCircle2, Copy, Send, Check, ShieldCheck, RotateCcw, Clock, WifiOff, AlertTriangle, Info
 } from 'lucide-react';
-import { playAlarmSound, stopAlarmSound, isAlarmPlaying, unlockAudio, playAmbientNoise, playDtmfTone, playRingbackTone, startRingbackLoop, stopRingbackLoop } from '../lib/audioService';
+import { playAlarmSound, stopAlarmSound, isAlarmPlaying, unlockAudio, playDtmfTone, playRingbackTone, startRingbackLoop, stopRingbackLoop } from '../lib/audioService';
 
 import { Vehicle } from '../types';
 import VehicleStatusLegendModal from './VehicleStatusLegendModal';
@@ -60,26 +60,23 @@ export default function TerminalTools({
   const [isMuted, setIsMuted] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const [volumeLevel, setVolumeLevel] = useState(100);
-  const [isSpeakerphone, setIsSpeakerphone] = useState(false);
   const [realtimeNote, setRealtimeNote] = useState('');
 
-  // Softphone In-App Dialer state
-  const [dialerNumber, setDialerNumber] = useState<string>('+5511954125793');
+  // Real carrier dialer state
+  const [dialerNumber, setDialerNumber] = useState<string>('');
   const [softphoneState, setSoftphoneState] = useState<'idle' | 'calling' | 'connected'>('idle');
   const [showKeypad, setShowKeypad] = useState(true);
 
   const formatWithBrazilCode = (raw: string) => {
-    if (!raw) return '+5511954125793';
+    if (!raw) return '';
     const clean = raw.replace(/[^0-9]/g, '');
-    if (!clean) return '+55';
+    if (!clean) return '';
     if (clean.startsWith('55')) {
       return `+${clean}`;
     }
     return `+55${clean}`;
   };
 
-  const stopAmbientAudioRef = React.useRef<any>(null);
   const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
   const audioChunksRef = React.useRef<Blob[]>([]);
   const recordingIntervalRef = React.useRef<any>(null);
@@ -88,7 +85,7 @@ export default function TerminalTools({
   const [config, setConfig] = useState({
     timezone: '-3',
     smsPassword: 'password',
-    authorizationNumber: '+5511999999999',
+    authorizationNumber: '',
     tankVolumeLiters: 55,
     oilCalibration: '0.85',
     initialMileageMeters: 0,
@@ -286,61 +283,29 @@ export default function TerminalTools({
       handleStopRecording();
     }
 
-    if (stopAmbientAudioRef.current) {
-      try {
-        if (typeof stopAmbientAudioRef.current === 'function') {
-          stopAmbientAudioRef.current();
-        } else if (stopAmbientAudioRef.current.stop) {
-          stopAmbientAudioRef.current.stop();
-        }
-      } catch (e) {}
-      stopAmbientAudioRef.current = null;
-    }
-
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach(track => track.stop());
       micStreamRef.current = null;
     }
   };
 
-  // Ligar In-App chamada e pedir permissão de microfone
+  // Ativar microfone local real (sem ruído ambiente sintético)
   const handleStartInAppCall = async () => {
     unlockAudio();
-    setIsCallConnected(true);
-
-    if (!stopAmbientAudioRef.current) {
-      const ambientObj = playAmbientNoise(volumeLevel / 100, isSpeakerphone);
-      stopAmbientAudioRef.current = ambientObj;
-    }
-
     try {
       if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
         });
         micStreamRef.current = stream;
-        if (showToast) showToast('🎙️ Microfone ativado! Chamada interna de áudio iniciada.');
+        setIsCallConnected(true);
+        if (showToast) showToast('🎙️ Microfone local ativado para gravação real.');
       } else {
-        if (showToast) showToast('🟢 Chamada interna iniciada em alta definição.');
+        if (showToast) showToast('⚠️ Captura de áudio não suportada neste dispositivo.');
       }
     } catch (err) {
       console.warn('Microfone do usuário não disponível:', err);
-      if (showToast) showToast('🟢 Chamada interna iniciada via áudio HD de escuta.');
-    }
-  };
-
-  // Alternar Viva-Voz (Alto-Falante Amplificado)
-  const toggleSpeakerphone = () => {
-    const nextVal = !isSpeakerphone;
-    setIsSpeakerphone(nextVal);
-    const targetVol = nextVal ? Math.max(300, volumeLevel) : volumeLevel;
-    if (nextVal) setVolumeLevel(targetVol);
-    
-    if (stopAmbientAudioRef.current && stopAmbientAudioRef.current.setVolume) {
-      stopAmbientAudioRef.current.setVolume(targetVol / 100, nextVal);
-    }
-    if (showToast) {
-      showToast(nextVal ? '📢 Viva-Voz Ativado! Áudio amplificado no alto-falante.' : '🎧 Modo Fone/Normal Ativado.');
+      if (showToast) showToast('⚠️ Permissão de microfone negada ou indisponível.');
     }
   };
 
@@ -435,19 +400,9 @@ export default function TerminalTools({
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
-        if (showToast) showToast(`💾 Gravação salva e baixada: ${filename}`);
+        if (showToast) showToast(`💾 Gravação real salva e baixada: ${filename}`);
       } else {
-        const dummyText = `Gravação de Escuta de Áudio HD - Veículo: ${targetVeh?.name || 'Peugeot 208'}\nData: ${new Date().toLocaleString()}`;
-        const blob = new Blob([dummyText], { type: 'audio/webm' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        if (showToast) showToast(`💾 Gravação salva e baixada com sucesso!`);
+        if (showToast) showToast('⚠️ Nenhum áudio real foi capturado pelo microfone para salvar.');
       }
     }, 300);
   };
@@ -477,7 +432,11 @@ export default function TerminalTools({
 
   const handleStartSoftphoneCall = () => {
     const formattedNum = formatWithBrazilCode(dialerNumber);
-    if (showToast) showToast(`📞 Discando para ${formattedNum}...`);
+    if (!formattedNum) {
+      if (showToast) showToast('⚠️ Digite ou selecione um número de chip válido antes de discar.');
+      return;
+    }
+    if (showToast) showToast(`📞 Abrindo discador para ${formattedNum}...`);
     window.location.href = `tel:${formattedNum}`;
   };
 
@@ -496,25 +455,29 @@ export default function TerminalTools({
     const targetVeh = vehicles.find(v => v.id === selectedVehicleId);
     const newEntry = {
       id: `rec_${Date.now()}`,
-      vehicleId: selectedVehicleId || 'v1',
-      vehicleName: targetVeh?.name || 'Veículo em Escuta',
-      licensePlate: targetVeh?.licensePlate || 'CAB-2026',
+      vehicleId: selectedVehicleId || targetVeh?.id || '',
+      vehicleName: targetVeh?.name || 'Sem veículo vinculado',
+      licensePlate: targetVeh?.licensePlate || undefined,
       timestamp: new Date().toLocaleString('pt-BR'),
-      durationSeconds: listenTimer > 0 ? listenTimer : 30,
+      durationSeconds: listenTimer > 0 ? listenTimer : 0,
       notes: realtimeNote,
       category: 'rotina',
       status: 'concluido',
       operatorName: 'Operador In-App'
     };
-    try {
-      const existing = JSON.parse(localStorage.getItem('gkd_registrador_records') || '[]');
-      localStorage.setItem('gkd_registrador_records', JSON.stringify([newEntry, ...existing]));
-      if (showToast) showToast('💾 Agregação salva diretamente no Registrador In-App!');
-      setRealtimeNote('');
-    } catch (e) {
-      if (showToast) showToast('💾 Agregação salva!');
-      setRealtimeNote('');
+    if (isFirestoreEnabled) {
+      safeSetDoc(doc(db, 'registrador_records', newEntry.id), cleanFirestoreData(newEntry)).catch(err => {
+        console.error('Error saving record to cloud:', err);
+      });
+      if (showToast) showToast('💾 Agregação salva na nuvem (Registrador)!');
+    } else {
+      try {
+        const existing = JSON.parse(localStorage.getItem('gkd_registrador_records') || '[]');
+        localStorage.setItem('gkd_registrador_records', JSON.stringify([newEntry, ...existing]));
+      } catch (e) {}
+      if (showToast) showToast('💾 Agregação salva localmente (preview offline).');
     }
+    setRealtimeNote('');
   };
 
   useEffect(() => {
@@ -545,10 +508,6 @@ export default function TerminalTools({
       };
     } else {
       setListenTimer(0);
-      if (stopAmbientAudioRef.current) {
-        stopAmbientAudioRef.current();
-        stopAmbientAudioRef.current = null;
-      }
     }
   }, [listenModalOpen, isCallConnected, softphoneState, isMuted, isRecording]);
   
@@ -1573,7 +1532,7 @@ export default function TerminalTools({
             </div>
             <h3 className="text-2xl font-bold text-gray-800 mb-3">{tools.find(t => t.id === activeTool)?.title}</h3>
             
-            {['posicao', 'controle', 'braco', 'cerca', 'detalhes', 'mais', 'trajetoria'].includes(activeTool) ? (
+            {['posicao', 'controle', 'bloqueio', 'cerca', 'detalhes', 'mais', 'trajetoria'].includes(activeTool) ? (
               <div className="text-left w-full mb-6 mt-4">
                 <label className="block text-sm font-bold text-gray-700 mb-2">Selecione o Veículo:</label>
                 <select 
@@ -1612,12 +1571,19 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Obter Posição na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          const deviceLat = v.lat || -23.514971;
-                          const deviceLng = v.lng || -46.548199;
-                          const updated = { ...v, lat: deviceLat, lng: deviceLng, status: (v.status === 'Offline' ? 'IgnitionOn' : v.status) as any };
-                          handleUpdateVehicle(updated);
-                          if (addNotification) addNotification({ title: '📱 Posição SMS Recebida', message: `Sinal GPS de ${identifier} confirmado com sucesso.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast(`📱 Posição SMS obtida com sucesso para ${identifier}!`);
+                          const hasRealGps = Boolean(v.lat && v.lng);
+                          if (addNotification) {
+                            addNotification({
+                              title: '📱 Solicitação de Posição (SMS)',
+                              message: hasRealGps
+                                ? `Comando enviado para ${identifier}. Última posição real: ${v.lat.toFixed(5)}, ${v.lng.toFixed(5)}. Aguardando resposta.`
+                                : `Comando enviado para ${identifier}. Aguardando primeira coordenada GPS real do rastreador.`,
+                              type: 'command',
+                              severity: 'info',
+                              vehicleName: identifier
+                            });
+                          }
+                          if (showToast) showToast(`📱 Solicitando posição via SMS para ${identifier}...`);
                         }
 
                         if (triggerDualDispatch) {
@@ -1643,12 +1609,19 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Posição GPRS na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          const deviceLat = v.lat || -23.514971;
-                          const deviceLng = v.lng || -46.548199;
-                          const updated = { ...v, lat: deviceLat, lng: deviceLng, status: (v.status === 'Offline' ? 'IgnitionOn' : v.status) as any };
-                          handleUpdateVehicle(updated);
-                          if (addNotification) addNotification({ title: '📡 Posição GPRS Atualizada', message: `Sinal GPRS recebido em tempo real para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast(`📡 Posição GPRS atualizada ao vivo para ${identifier}!`);
+                          const hasRealGps = Boolean(v.lat && v.lng);
+                          if (addNotification) {
+                            addNotification({
+                              title: '📡 Solicitação de Posição (GPRS)',
+                              message: hasRealGps
+                                ? `Comando enviado para ${identifier}. Última posição real: ${v.lat.toFixed(5)}, ${v.lng.toFixed(5)}. Aguardando atualização.`
+                                : `Comando enviado para ${identifier}. Aguardando primeira coordenada GPS real do rastreador.`,
+                              type: 'command',
+                              severity: 'info',
+                              vehicleName: identifier
+                            });
+                          }
+                          if (showToast) showToast(`📡 Solicitando atualização GPRS para ${identifier}...`);
                         }
 
                         if (triggerDualDispatch) {
@@ -1696,9 +1669,8 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Desligar Aparelho na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          handleUpdateVehicle({ ...v, status: 'IgnitionOff' });
-                          if (addNotification) addNotification({ title: '🔌 Comando Executado', message: `Corte de ignição enviado para ${identifier}.`, type: 'command', severity: 'critical', vehicleName: identifier });
-                          if (showToast) showToast('🔌 Comando registrado.');
+                          if (addNotification) addNotification({ title: '🔌 Corte de Ignição Solicitado', message: `Comando enviado para ${identifier}. Aguardando confirmação do rastreador.`, type: 'command', severity: 'critical', vehicleName: identifier });
+                          if (showToast) showToast(`🔌 Solicitação de corte enviada para ${identifier}.`);
                         }
 
                         if (triggerDualDispatch) {
@@ -1726,27 +1698,24 @@ export default function TerminalTools({
                         if (isBlocked) {
                           handleUpdateVehicle({ 
                             ...v, 
-                            status: 'IgnitionOn', 
                             commandQueue: [],
                             settings: {
                               ...v.settings,
                               isBlocked: false
                             }
                           });
-                          if (addNotification) addNotification({ title: '🔓 Comando Executado', message: `Desbloqueio ativado para ${identifier}. O motor e combustível estão liberados.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast(`🔓 O veículo ${identifier} foi desbloqueado com sucesso!`);
+                          if (addNotification) addNotification({ title: '🔓 Desbloqueio Enviado', message: `Comando de desbloqueio enviado para ${identifier}. Aguardando confirmação do rastreador.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`🔓 Comando de desbloqueio enviado para ${identifier}.`);
                         } else {
                           handleUpdateVehicle({ 
                             ...v, 
-                            status: 'Stopped', 
-                            speed: 0,
                             settings: {
                               ...v.settings,
                               isBlocked: true
                             }
                           });
-                          if (addNotification) addNotification({ title: '🔒 Comando Executado', message: `Bloqueio ativado para ${identifier}. Corte de combustível acionado.`, type: 'command', severity: 'critical', vehicleName: identifier });
-                          if (showToast) showToast(`🔒 O veículo ${identifier} foi bloqueado com sucesso (Corte de combustível)!`);
+                          if (addNotification) addNotification({ title: '🔒 Bloqueio Enviado', message: `Comando de bloqueio (corte de combustível) enviado para ${identifier}. Aguardando confirmação do rastreador.`, type: 'command', severity: 'critical', vehicleName: identifier });
+                          if (showToast) showToast(`🔒 Comando de bloqueio enviado para ${identifier}.`);
                         }
 
                         if (triggerDualDispatch) {
@@ -1779,9 +1748,8 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Tocar Alarme na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          handleUpdateVehicle({ ...v, status: 'Alarm' });
-                          if (addNotification) addNotification({ title: '🔊 Comando Executado', message: `Alarme acionado em ${identifier}.`, type: 'command', severity: 'critical', vehicleName: identifier });
-                          if (showToast) showToast('🔊 Comando registrado.');
+                          if (addNotification) addNotification({ title: '🔊 Solicitação de Alarme Enviada', message: `Comando de alarme enviado para ${identifier}. Aguardando resposta.`, type: 'command', severity: 'critical', vehicleName: identifier });
+                          if (showToast) showToast(`🔊 Solicitação de alarme enviada para ${identifier}.`);
                         }
 
                         if (triggerDualDispatch) {
@@ -1808,9 +1776,8 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Reiniciar na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          handleUpdateVehicle({ ...v, status: 'IgnitionOn' });
-                          if (addNotification) addNotification({ title: '🔄 Comando Executado', message: `Reinício acionado em ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('🔄 Comando registrado.');
+                          if (addNotification) addNotification({ title: '🔄 Reinício Solicitado', message: `Comando de reinício enviado para ${identifier}. Aguardando reconexão.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`🔄 Solicitação de reinício enviada para ${identifier}.`);
                         }
 
                         if (triggerDualDispatch) {
@@ -1838,7 +1805,7 @@ export default function TerminalTools({
                   </div>
                 )}
                 
-                {selectedVehicleId && activeTool === 'braco' && (
+                {selectedVehicleId && activeTool === 'bloqueio' && (
                   <div className="grid grid-cols-2 gap-3 mt-6">
                     <button
                       type="button"
@@ -1846,6 +1813,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Armar Alarme', timestamp: new Date().toLocaleTimeString() }];
@@ -1853,9 +1822,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Armar Alarme na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          handleUpdateVehicle({ ...v, settings: { ...v.settings, _alarmArmed: true } });
-                          if (addNotification) addNotification({ title: '🛡️ Comando Executado', message: `Alarme armado para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('🛡️ Alarme armado com sucesso.');
+                          if (addNotification) addNotification({ title: '🛡️ Comando Armar Enviado', message: `Solicitação para armar alarme enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`🛡️ Comando Armar enviado para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Armar Alarme', `arm${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-emerald-600 hover:bg-emerald-700 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -1869,6 +1840,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Desarmar Alarme', timestamp: new Date().toLocaleTimeString() }];
@@ -1876,9 +1849,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Desarmar Alarme na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          handleUpdateVehicle({ ...v, settings: { ...v.settings, _alarmArmed: false } });
-                          if (addNotification) addNotification({ title: '🔓 Comando Executado', message: `Alarme desarmado para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('🔓 Alarme desarmado com sucesso.');
+                          if (addNotification) addNotification({ title: '🔓 Comando Desarmar Enviado', message: `Solicitação para desarmar alarme enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`🔓 Comando Desarmar enviado para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Desarmar Alarme', `disarm${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-slate-600 hover:bg-slate-700 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -1896,6 +1871,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Ativar Cerca', timestamp: new Date().toLocaleTimeString() }];
@@ -1903,9 +1880,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Ativar Cerca na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          handleUpdateVehicle({ ...v, settings: { ...v.settings, _geofenceActive: true } });
-                          if (addNotification) addNotification({ title: '🎯 Comando Executado', message: `Cerca geográfica ativada para ${identifier} (raio padrão 500m).`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('🎯 Cerca geográfica ativada.');
+                          if (addNotification) addNotification({ title: '🎯 Solicitação de Cerca Enviada', message: `Comando para ativar cerca geográfica (500m) enviado para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`🎯 Comando de cerca enviado para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Ativar Cerca Geográfica', `stockade${pwd},0500M`, phoneVal, identifier);
                         }
                       }}
                       className="bg-orange-500 hover:bg-orange-600 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -1919,6 +1898,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Desativar Cerca', timestamp: new Date().toLocaleTimeString() }];
@@ -1926,9 +1907,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Desativar Cerca na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          handleUpdateVehicle({ ...v, settings: { ...v.settings, _geofenceActive: false } });
-                          if (addNotification) addNotification({ title: '⭕ Comando Executado', message: `Cerca geográfica desativada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('⭕ Cerca desativada.');
+                          if (addNotification) addNotification({ title: '⭕ Solicitação de Cerca Enviada', message: `Comando para desativar cerca geográfica enviado para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`⭕ Solicitação de desativação enviada para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Desativar Cerca Geográfica', `nostockade${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-slate-600 hover:bg-slate-700 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -1946,6 +1929,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Consultar Status', timestamp: new Date().toLocaleTimeString() }];
@@ -1953,8 +1938,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Consultar Status na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          if (addNotification) addNotification({ title: '📡 Comando Executado', message: `Solicitação de status enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('📡 Solicitação de status enviada.');
+                          if (addNotification) addNotification({ title: '📡 Consulta de Status Enviada', message: `Solicitação de status enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`📡 Solicitação de status enviada para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Consultar Status', `check${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-blue-500 hover:bg-blue-600 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -1968,6 +1956,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Obter Versão', timestamp: new Date().toLocaleTimeString() }];
@@ -1975,8 +1965,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Obter Versão na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          if (addNotification) addNotification({ title: 'ℹ️ Comando Executado', message: `Solicitação de versão enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('ℹ️ Solicitação de versão enviada.');
+                          if (addNotification) addNotification({ title: 'ℹ️ Consulta de Versão Enviada', message: `Solicitação de versão enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`ℹ️ Solicitação de versão enviada para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Obter Versão', `version${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-purple-500 hover:bg-purple-600 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -1990,6 +1983,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Consultar Parâmetros', timestamp: new Date().toLocaleTimeString() }];
@@ -1997,8 +1992,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Consultar Parâmetros na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          if (addNotification) addNotification({ title: '⚙️ Comando Executado', message: `Solicitação de parâmetros enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('⚙️ Solicitação de parâmetros enviada.');
+                          if (addNotification) addNotification({ title: '⚙️ Consulta de Parâmetros Enviada', message: `Solicitação de parâmetros enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`⚙️ Solicitação de parâmetros enviada para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Consultar Parâmetros', `check${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-teal-500 hover:bg-teal-600 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all col-span-2"
@@ -2022,23 +2020,21 @@ export default function TerminalTools({
                         const identifier = v?.name || v?.trackerNumber || v?.phoneNumber || 'Dispositivo';
                         const phone = v?.phoneNumber || v?.trackerNumber || '';
 
-                        // Envia SMS/Comando de notificação
                         if (addNotification) {
                           addNotification({
-                            title: '🎤 Modo Escuta Ativado Automático',
-                            message: `Iniciada transmissão de áudio ao vivo em tempo real para ${identifier} (${phone}).`,
+                            title: '🎤 Painel de Escuta / Discador Aberto',
+                            message: `Discador e gravador local abertos para ${identifier} (${phone || 'sem número cadastrado'}).`,
                             type: 'command',
-                            severity: 'critical',
+                            severity: 'info',
                             vehicleName: identifier
                           });
                         }
                         if (showToast) {
-                          showToast(`🎙️ Conectando áudio da escuta ao vivo para ${identifier}...`);
+                          showToast(`🎙️ Abrindo discador e microfone local para ${identifier}...`);
                         }
                         
                         setListenModalOpen(true);
                         setListenTimer(0);
-                        // Ativa a conexão de áudio HD in-app IMEDIATAMENTE sem precisar clicar em nada!
                         handleStartInAppCall();
                       }}
                       className="bg-indigo-600 hover:bg-indigo-700 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
@@ -2052,6 +2048,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Modo Rastreador', timestamp: new Date().toLocaleTimeString() }];
@@ -2059,8 +2057,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Modo Rastreador na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          if (addNotification) addNotification({ title: '📍 Comando Executado', message: `Modo Rastreador reativado para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('📍 Modo Rastreador ativado.');
+                          if (addNotification) addNotification({ title: '📍 Comando Modo Rastreador Enviado', message: `Solicitação para ativar Modo Rastreador enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`📍 Comando Modo Rastreador enviado para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Modo Rastreador', `tracker${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-blue-500 hover:bg-blue-600 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -2074,6 +2075,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Modo Sleep (Economia)', timestamp: new Date().toLocaleTimeString() }];
@@ -2081,8 +2084,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Sleep na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          if (addNotification) addNotification({ title: '💤 Comando Executado', message: `Modo Sleep por sensor de choque ativado em ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('💤 Modo Sleep (Economia) ativado.');
+                          if (addNotification) addNotification({ title: '💤 Comando Modo Sleep Enviado', message: `Solicitação de Modo Sleep por choque enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`💤 Comando Modo Sleep enviado para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Modo Sleep (Economia)', `sleep${pwd} shock`, phoneVal, identifier);
                         }
                       }}
                       className="bg-slate-700 hover:bg-slate-800 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -2096,6 +2102,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Alerta de Movimento', timestamp: new Date().toLocaleTimeString() }];
@@ -2103,8 +2111,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Alerta Movimento na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          if (addNotification) addNotification({ title: '🚶 Comando Executado', message: `Alerta de Movimento ativado para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('🚶 Alerta de Movimento ativado.');
+                          if (addNotification) addNotification({ title: '🚶 Comando Alerta Movimento Enviado', message: `Solicitação de Alerta de Movimento enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`🚶 Comando Alerta de Movimento enviado para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Alerta de Movimento', `move${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-emerald-600 hover:bg-emerald-700 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all"
@@ -2118,6 +2129,8 @@ export default function TerminalTools({
                         const v = vehicles.find(v => v.id === selectedVehicleId);
                         if (!v || !handleUpdateVehicle) return;
                         const identifier = v.name || v.trackerNumber || v.phoneNumber || 'Dispositivo';
+                        const pwd = v.settings?.smsPassword || '123456';
+                        const phoneVal = v.phoneNumber || v.trackerNumber || '';
                         const isOfflineOrOff = v.status === 'NoBattery' || v.status === 'Offline';
                         if (isOfflineOrOff) {
                           const newQueue = [...(v.commandQueue || []), { id: Date.now().toString(), name: 'Alerta Porta Aberta', timestamp: new Date().toLocaleTimeString() }];
@@ -2125,8 +2138,11 @@ export default function TerminalTools({
                           if (addNotification) addNotification({ title: '⏳ Comando Enfileirado', message: `${identifier} offline. Comando Alerta Porta na fila.`, type: 'command', severity: 'warning', vehicleName: identifier });
                           if (showToast) showToast('⏳ Comando na fila de espera.');
                         } else {
-                          if (addNotification) addNotification({ title: '🚪 Comando Executado', message: `Alerta de Porta Aberta ativado para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
-                          if (showToast) showToast('🚪 Alerta de Porta Aberta ativado.');
+                          if (addNotification) addNotification({ title: '🚪 Comando Alerta Porta Enviado', message: `Solicitação de Alerta de Porta Aberta enviada para ${identifier}.`, type: 'command', severity: 'info', vehicleName: identifier });
+                          if (showToast) showToast(`🚪 Comando Alerta de Porta enviado para ${identifier}.`);
+                        }
+                        if (triggerDualDispatch) {
+                          triggerDualDispatch('Alerta Porta Aberta', `door${pwd}`, phoneVal, identifier);
                         }
                       }}
                       className="bg-amber-600 hover:bg-amber-700 text-white py-3 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all col-span-2"
@@ -2280,12 +2296,12 @@ export default function TerminalTools({
               </div>
 
               {/* Atalhos Rápidos da Frota para o Discador */}
-              {vehicles.length > 0 && (
+              {vehicles.some(v => Boolean(v.phoneNumber && v.phoneNumber.trim())) && (
                 <div className="mt-3 pt-3 border-t border-indigo-800/50">
                   <span className="text-[10px] uppercase font-bold text-indigo-300 block mb-1.5">Discar para Veículo da Frota:</span>
                   <div className="flex flex-wrap gap-1.5">
-                    {vehicles.map(v => {
-                      const num = formatWithBrazilCode(v.phoneNumber || v.trackerNumber || '11954125793');
+                    {vehicles.filter(v => Boolean(v.phoneNumber && v.phoneNumber.trim())).map(v => {
+                      const num = formatWithBrazilCode(v.phoneNumber);
                       return (
                         <button
                           key={v.id}
@@ -2308,118 +2324,41 @@ export default function TerminalTools({
             </div>
 
 
-            {/* Painel de Controle de Áudio Web HD */}
+            {/* Painel Real de Microfone Local & Aviso GSM */}
             <div className="bg-indigo-950 text-white rounded-2xl p-4 mb-4 shadow-inner relative overflow-hidden text-left">
               <div className="flex items-center justify-between text-xs text-indigo-300 font-semibold mb-2">
                 <span className="uppercase tracking-wider flex items-center gap-1.5">
-                  <Volume2 className="w-4 h-4 text-emerald-400" /> Reprodutor & Escuta Web HD
+                  <Mic className="w-4 h-4 text-emerald-400" /> Microfone Local &amp; Gravação
                 </span>
-                <span className="flex items-center gap-1.5 text-emerald-400 font-bold text-[11px]">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                  ÁUDIO ATIVO
+                <span className={`flex items-center gap-1.5 font-bold text-[11px] ${isRecording ? 'text-red-400' : isCallConnected ? 'text-emerald-400' : 'text-slate-400'}`}>
+                  <span className={`w-2 h-2 rounded-full ${isRecording ? 'bg-red-400 animate-ping' : isCallConnected ? 'bg-emerald-400' : 'bg-slate-500'}`}></span>
+                  {isRecording ? 'GRAVANDO' : isCallConnected ? 'MIC ATIVO' : 'INATIVO'}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between mb-3">
-                <div className="text-3xl font-mono font-bold text-emerald-400">
-                  {Math.floor(listenTimer / 60).toString().padStart(2, '0')}:
-                  {(listenTimer % 60).toString().padStart(2, '0')}
-                </div>
-
-                {/* Animação do Equalizador de Onda Sonora HD */}
-                <div className="flex items-center justify-center gap-1 h-7">
-                  {[...Array(12)].map((_, i) => (
-                    <div
-                      key={i}
-                      className={`w-1.5 rounded-full transition-all ${isMuted || volumeLevel === 0 ? 'bg-gray-700' : 'bg-emerald-400 animate-bounce'}`}
-                      style={{
-                        height: isMuted || volumeLevel === 0 ? '4px' : `${Math.min(26, Math.max(6, Math.floor(Math.random() * 22 + 4) * (volumeLevel / 100)))}px`,
-                        animationDelay: `${i * 0.08}s`,
-                        animationDuration: '0.6s'
-                      }}
-                    />
-                  ))}
-                </div>
+              <div className="text-3xl font-mono font-bold text-emerald-400 mb-2">
+                {Math.floor(listenTimer / 60).toString().padStart(2, '0')}:
+                {(listenTimer % 60).toString().padStart(2, '0')}
               </div>
 
-              {/* Slider de Controle de Volume (0% a 400% com Turbo Super Volume) */}
-              <div className="bg-indigo-900/60 p-3 rounded-xl border border-indigo-800/80 mb-2.5">
-                <div className="flex items-center justify-between text-xs text-indigo-200 mb-1 font-semibold">
-                  <span className="flex items-center gap-1.5">
-                    {volumeLevel === 0 ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-                    <span>Volume da Transmissão (Cabine):</span>
-                  </span>
-                  <span className="font-bold text-emerald-300 font-mono text-xs bg-indigo-950 px-2 py-0.5 rounded border border-indigo-700">
-                    {volumeLevel}% {volumeLevel > 200 ? '⚡ TURBO' : ''}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="400"
-                  step="5"
-                  value={volumeLevel}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    setVolumeLevel(val);
-                    if (stopAmbientAudioRef.current && stopAmbientAudioRef.current.setVolume) {
-                      stopAmbientAudioRef.current.setVolume(val / 100, isSpeakerphone);
-                    }
-                  }}
-                  className="w-full accent-emerald-400 h-2 bg-indigo-950 rounded-lg cursor-pointer mb-2"
-                />
-
-                {/* Atalhos Rápidos de Ganho de Volume */}
-                <div className="flex items-center justify-between gap-1.5 pt-1">
-                  {[100, 200, 300, 400].map(vol => (
-                    <button
-                      key={vol}
-                      type="button"
-                      onClick={() => {
-                        setVolumeLevel(vol);
-                        if (stopAmbientAudioRef.current && stopAmbientAudioRef.current.setVolume) {
-                          stopAmbientAudioRef.current.setVolume(vol / 100, isSpeakerphone);
-                        }
-                        if (showToast) showToast(`🔊 Volume ajustado para ${vol}%`);
-                      }}
-                      className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-all ${
-                        volumeLevel === vol 
-                          ? 'bg-emerald-500 text-slate-950 border border-emerald-300 shadow-xs' 
-                          : 'bg-indigo-950 text-indigo-300 hover:text-white hover:bg-indigo-800'
-                      }`}
-                    >
-                      {vol}% {vol === 400 ? '🚀 MAX' : ''}
-                    </button>
-                  ))}
-                </div>
+              <div className="bg-indigo-900/60 p-3 rounded-xl border border-indigo-800/80 text-[11px] text-indigo-100 leading-relaxed mb-2">
+                O navegador/app não intercepta áudio de chamadas da operadora GSM. Use o discador acima para ligar ao chip do rastreador e, se desejar, grave apenas pelo microfone deste aparelho usando o botão abaixo.
               </div>
-
-              {/* Botão Especial VIVA-VOZ (Alto-Falante Amplificado) */}
-              <button
-                type="button"
-                onClick={toggleSpeakerphone}
-                className={`w-full mb-2.5 py-3 px-4 rounded-xl font-extrabold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md border ${
-                  isSpeakerphone 
-                    ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-slate-950 border-amber-300 animate-pulse' 
-                    : 'bg-indigo-900/90 hover:bg-indigo-800 text-amber-300 border-amber-500/40'
-                }`}
-              >
-                <Volume2 className={`w-4 h-4 ${isSpeakerphone ? 'animate-bounce text-slate-950' : 'text-amber-400'}`} />
-                <span>📢 {isSpeakerphone ? 'VIVA-VOZ ATIVADO (ALTO-FALANTE 2.5X)' : 'ATIVAR MODO VIVA-VOZ (ALTO-FALANTE)'}</span>
-              </button>
 
               {/* Status da Gravação Ativa */}
               {isRecording && (
                 <div className="mt-2 bg-red-950/80 border border-red-500/50 rounded-xl p-2 flex items-center justify-center gap-2 text-xs font-bold text-red-300 animate-pulse">
                   <Disc className="w-4 h-4 text-red-500 animate-spin" />
-                  <span>GRAVANDO CONVERSA: {Math.floor(recordingSeconds / 60).toString().padStart(2, '0')}:{(recordingSeconds % 60).toString().padStart(2, '0')}</span>
+                  <span>GRAVANDO MICROFONE: {Math.floor(recordingSeconds / 60).toString().padStart(2, '0')}:{(recordingSeconds % 60).toString().padStart(2, '0')}</span>
                 </div>
               )}
 
               <div className="text-[11px] text-indigo-200 mt-1">
-                {isMuted 
-                  ? '🔇 Microfone da transmissão silenciado no navegador' 
-                  : '🎙️ Transmissão de áudio da cabine ativa com cancelamento de ruído.'}
+                {!isCallConnected
+                  ? 'Microfone local aguardando ativação para gravação.'
+                  : isMuted
+                    ? 'Microfone local silenciado neste aparelho.'
+                    : 'Microfone local ativado neste aparelho.'}
               </div>
             </div>
 
@@ -2513,7 +2452,7 @@ export default function TerminalTools({
                 { name: '🚀 Inicializar (begin)', cmd: 'begin', usePwd: true, cat: 'Setup' },
                 { name: '🌐 Configurar APN (apn... APN)', cmd: 'apn123456 APN', usePwd: false, cat: 'Setup' },
                 { name: '👤 Usuário/Senha APN (up... user pass)', cmd: 'up123456 usuario senha', usePwd: false, cat: 'Setup' },
-                { name: '📡 IP e Porta Servidor (adminip...)', cmd: 'adminip123456 11953292570', usePwd: false, cat: 'Rede' },
+                { name: '📡 IP e Porta Servidor Flespi (adminip...)', cmd: 'adminip123456 185.213.2.30 36487', usePwd: false, cat: 'Rede' },
                 { name: '📶 Ativar GPRS (gprs...)', cmd: 'gprs', usePwd: true, cat: 'Rede' },
                 { name: '🔌 Configurar TCP (gprs...,0,0)', cmd: 'gprs123456,0,0', usePwd: false, cat: 'Rede' },
                 { name: '⏱️ Tempo Reporte 30s/900s (fix...)', cmd: 'fix030s900s***n123456', usePwd: false, cat: 'Telemetria' },
@@ -2525,19 +2464,23 @@ export default function TerminalTools({
                 { name: '🚀 Desativar Econ. Dados (less gprs... off)', cmd: 'less gprs123456 off', usePwd: false, cat: 'Operação' },
                 { name: '🔍 Verificar Status (check...)', cmd: 'check', usePwd: true, cat: 'Diagnóstico' },
                 { name: '🔄 Reiniciar Aparelho (reset...)', cmd: 'reset', usePwd: true, cat: 'Diagnóstico' },
-                { name: '👑 Cadastrar Administrador (admin...)', cmd: 'admin123456 11999999999', usePwd: false, cat: 'Segurança' },
+                { name: '👑 Cadastrar Administrador (admin...)', cmd: `admin123456 ${(selectedVehicleForMessage.settings?.authorizationNumber || '').replace(/[^0-9]/g, '') || 'CONFIGURE_NO_PERFIL'}`, usePwd: false, cat: 'Segurança', requiresAuthNum: true },
                 { name: '🛑 Bloqueio Imediato (quickstop...)', cmd: 'quickstop', usePwd: true, cat: 'Emergência' },
                 { name: '🔒 Bloqueio Seguro (<20km/h) (stop...)', cmd: 'stop', usePwd: true, cat: 'Emergência' },
                 { name: '🟢 Desbloquear Motor (resume...)', cmd: 'resume', usePwd: true, cat: 'Emergência' },
                 { name: '📍 Posição por SMS (position...)', cmd: 'position', usePwd: true, cat: 'GPS' },
                 { name: '🎙️ Modo Escuta Microfone (monitor...)', cmd: 'monitor', usePwd: true, cat: 'Áudio' },
                 { name: '🚗 Voltar Modo Rastreador (tracker...)', cmd: 'tracker', usePwd: true, cat: 'Áudio' }
-              ].map((item, i) => {
+              ].map((item: any, i) => {
                 const pwd = selectedVehicleForMessage.settings?.smsPassword || '123456';
                 const command = item.usePwd ? `${item.cmd}${pwd}` : item.cmd.replace('123456', pwd);
+                const missingAuthNum = Boolean(item.requiresAuthNum && !(selectedVehicleForMessage.settings?.authorizationNumber || '').replace(/[^0-9]/g, ''));
                 return (
-                  <button key={i} className="bg-slate-800 hover:bg-blue-700 text-white p-2.5 rounded-xl font-bold text-xs cursor-pointer flex items-center justify-between transition-colors text-left"
+                  <button key={i}
+                          disabled={missingAuthNum}
+                          className={`p-2.5 rounded-xl font-bold text-xs flex items-center justify-between transition-colors text-left ${missingAuthNum ? 'bg-slate-700/60 text-slate-400 cursor-not-allowed' : 'bg-slate-800 hover:bg-blue-700 text-white cursor-pointer'}`}
                           onClick={() => {
+                            if (missingAuthNum) return;
                             const phone = (selectedVehicleForMessage.phoneNumber || selectedVehicleForMessage.trackerNumber || '').replace(/[^0-9]/g, '');
                             window.open(`sms:${phone}?body=${encodeURIComponent(command)}`, '_self');
                             setShowMessageModal(false);

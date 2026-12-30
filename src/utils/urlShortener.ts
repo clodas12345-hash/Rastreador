@@ -109,12 +109,15 @@ export async function shortenUrl(
     return short;
   };
 
+  // Keep web preview 100% offline: do not call external URL shorteners outside native APK
+  if (!Capacitor.isNativePlatform()) {
+    return longUrl;
+  }
+
   // 1. Native Android/iOS APK: use CapacitorHttp (completely bypasses WebView CORS)
-  if (Capacitor.isNativePlatform()) {
-    const nativeShort = await shortenViaCapacitorNative(longUrl);
-    if (nativeShort && nativeShort.length < longUrl.length) {
-      return saveAndReturn(nativeShort);
-    }
+  const nativeShort = await shortenViaCapacitorNative(longUrl);
+  if (nativeShort && nativeShort.length < longUrl.length) {
+    return saveAndReturn(nativeShort);
   }
 
   // 2. Backend proxy (/api/shorten)

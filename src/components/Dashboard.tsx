@@ -48,9 +48,14 @@ function DashboardAddress({ lat, lng }: { lat: number; lng: number }) {
 }
 
 function DashboardRoadSpeed({ vehicle }: { vehicle: Vehicle }) {
-  const [speedInfo, setSpeedInfo] = useState<RoadSpeedInfo>(() => {
-    return getCachedRoadSpeed(vehicle.lat, vehicle.lng, vehicle.iconType) || 
-      determineRoadSpeedLimit(getCachedAddress(vehicle.lat, vehicle.lng) || '', undefined, undefined, vehicle.iconType);
+  const [speedInfo, setSpeedInfo] = useState<RoadSpeedInfo | null>(() => {
+    const cached = getCachedRoadSpeed(vehicle.lat, vehicle.lng, vehicle.iconType);
+    if (cached) return cached;
+    const cachedAddr = getCachedAddress(vehicle.lat, vehicle.lng);
+    if (cachedAddr && !cachedAddr.startsWith('Lat:')) {
+      return determineRoadSpeedLimit(cachedAddr, undefined, undefined, vehicle.iconType);
+    }
+    return null;
   });
 
   useEffect(() => {
@@ -72,7 +77,9 @@ function DashboardRoadSpeed({ vehicle }: { vehicle: Vehicle }) {
   }, [vehicle.lat, vehicle.lng, vehicle.iconType]);
 
   const isSmart = vehicle.settings?.smartSpeedMode !== false;
-  const limitValue = isSmart ? (vehicle.settings?.detectedRoadSpeed || speedInfo.speedLimit) : (vehicle.settings?.speedLimit || 60);
+  const limitValue: number | null = isSmart
+    ? (vehicle.settings?.detectedRoadSpeed ?? speedInfo?.speedLimit ?? null)
+    : (vehicle.settings?.speedLimit ?? null);
 
   return (
     <div className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm">
@@ -80,11 +87,13 @@ function DashboardRoadSpeed({ vehicle }: { vehicle: Vehicle }) {
       <div className="flex items-center gap-2">
         <strong className="text-gray-900 text-sm font-bold flex items-center gap-1 font-mono">
           <Gauge className="w-4 h-4 text-emerald-600" />
-          {limitValue} km/h
+          {limitValue != null ? `${limitValue} km/h` : 'N/D'}
         </strong>
-        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-medium truncate max-w-[140px]" title={speedInfo.roadType}>
-          {speedInfo.roadType.split('(')[0].trim()}
-        </span>
+        {limitValue != null && speedInfo?.roadType && (
+          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-medium truncate max-w-[140px]" title={speedInfo.roadType}>
+            {speedInfo.roadType.split('(')[0].trim()}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -135,11 +144,16 @@ export default function Dashboard({ vehicles, onBackToMap, onShareVehicle }: { v
     Frenagens: v.harshBraking || 0
   }));
 
-  const speedData = vehicles.slice(0, 8).map(v => ({
-    name: v.name || v.licensePlate || 'Veículo',
-    Velocidade: v.speed || 0,
-    Limite: v.settings?.speedLimit || 80
-  }));
+  const speedData = vehicles.slice(0, 8).map(v => {
+    const limit = v.settings?.smartSpeedMode
+      ? (v.settings?.detectedRoadSpeed ?? null)
+      : (v.settings?.speedLimit ?? null);
+    return {
+      name: v.name || v.licensePlate || 'Veículo',
+      Velocidade: v.speed || 0,
+      Limite: limit
+    };
+  });
 
 
   const toggleExpand = (id: string, e?: React.MouseEvent) => {
@@ -350,7 +364,6 @@ export default function Dashboard({ vehicles, onBackToMap, onShareVehicle }: { v
               ) : (
                 displayedVehicles.map((vehicle) => {
                   const isExpanded = expandedId === vehicle.id;
-                  const satCount = vehicle.status === 'Offline' ? 0 : (vehicle.satellites || 12);
                   return (
                     <div key={vehicle.id} className="transition-colors hover:bg-blue-50/20">
                       <div 
@@ -418,8 +431,8 @@ export default function Dashboard({ vehicles, onBackToMap, onShareVehicle }: { v
                               <strong className="text-gray-900 text-sm font-bold">{vehicle.speed || 0} km/h</strong>
                             </div>
                             <div className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm">
-                              <span className="text-gray-500 block mb-0.5">Combustível / Bateria</span>
-                              <strong className="text-gray-900 text-sm font-bold">{vehicle.batteryLevel != null ? Math.round(vehicle.batteryLevel) + '%' : (vehicle.fuel || 100) + '%'}</strong>
+                              <span className="text-gray-500 block mb-0.5">Bateria Interna</span>
+                              <strong className="text-gray-900 text-sm font-bold">{vehicle.batteryLevel != null ? `${Math.round(vehicle.batteryLevel)}%` : 'N/D'}</strong>
                             </div>
                           </div>
 

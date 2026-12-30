@@ -126,7 +126,7 @@ export default function ShareTrackingModal({
         `${carBrowserUrl}`;
     }
     return `🚗 Acompanhe o veículo ${vehicle.name} em tempo real no mapa:\n\n` +
-      `Veículo: ${vehicle.name} (${vehicle.licensePlate || 'GRA-2026'})\n` +
+      `Veículo: ${vehicle.name}${vehicle.licensePlate ? ` (${vehicle.licensePlate})` : ''}\n` +
       `Status: ${vehicle.speed > 0 ? `Em Movimento (${Math.round(vehicle.speed)} km/h)` : 'Parado / Conectado'}\n\n` +
       `Link de Acompanhamento:\n${publicTrackingUrl}\n\n` +
       `⏳ Válido por ${expirationHours} hora(s).`;
@@ -143,8 +143,8 @@ export default function ShareTrackingModal({
       licensePlate: vehicle.licensePlate || '',
       color: getVehicleDynamicColor(vehicle),
       iconType: vehicle.iconType || 'car',
-      lat: vehicle.lat || -23.514971,
-      lng: vehicle.lng || -46.548199,
+      lat: vehicle.lat || 0,
+      lng: vehicle.lng || 0,
       createdAt: new Date().toISOString(),
       expiresAt: new Date(expMs).toISOString(),
       expiresTimestamp: expMs,
@@ -290,7 +290,9 @@ export default function ShareTrackingModal({
     setTimeout(() => setCopied(false), 3000);
   };
 
-  const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&format=svg&data=${encodeURIComponent(activeUrl)}`;
+  const qrCodeUrl = Capacitor.isNativePlatform()
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=220x220&format=svg&data=${encodeURIComponent(activeUrl)}`
+    : null;
 
   return (
     <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[9999] flex items-center justify-center p-3 sm:p-4 animate-fadeIn pointer-events-auto">
@@ -401,7 +403,13 @@ export default function ShareTrackingModal({
             {/* QR Code */}
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex items-center gap-3">
               <div className="w-20 h-20 bg-white p-1 rounded-xl shadow border border-gray-200 shrink-0 flex items-center justify-center">
-                <img src={qrCodeUrl} alt="QR Code" className="w-full h-full object-contain" />
+                {qrCodeUrl ? (
+                  <img src={qrCodeUrl} alt="QR Code" className="w-full h-full object-contain" />
+                ) : (
+                  <span className="text-[9px] text-center font-bold text-gray-500 leading-tight px-1">
+                    QR externo ativo no APK
+                  </span>
+                )}
               </div>
               <div className="text-xs space-y-1">
                 <strong className="text-gray-900 block font-bold text-[11px]">Escanear no Carro:</strong>

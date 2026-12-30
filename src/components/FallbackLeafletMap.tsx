@@ -66,12 +66,12 @@ export default function FallbackLeafletMap({
       .then((L) => {
         if (!active || !containerRef.current || mapRef.current) return;
         const firstValid = vehicles.find((v) => Number(v.lat) && Number(v.lng));
-        const initLat = firstValid ? Number(firstValid.lat) : -23.518;
-        const initLng = firstValid ? Number(firstValid.lng) : -46.553;
+        const initLat = firstValid ? Number(firstValid.lat) : 0;
+        const initLng = firstValid ? Number(firstValid.lng) : 0;
 
         const map = L.map(containerRef.current, { zoomControl: false }).setView(
           [initLat, initLng],
-          vehicles.length === 1 ? 16 : 13
+          firstValid ? (vehicles.length === 1 ? 16 : 13) : 2
         );
         L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
           maxZoom: 19,

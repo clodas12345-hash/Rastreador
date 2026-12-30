@@ -10,11 +10,17 @@ import {Layers, Settings, X, Gauge, Zap, ShieldCheck, AlertTriangle, Radio, Navi
 import { getRealAddress, getCachedAddress, getRealRoadSpeedLimit, getCachedRoadSpeed, determineRoadSpeedLimit, RoadSpeedInfo } from '../lib/geocoding';
 import { getRoadSnappedPath, generateCurvedSmoothPath } from '../lib/routeRoadSnapper';
 import { getVehicleDynamicColor, getVehicleColorStyles } from '../utils/vehicleColors';
+import { Capacitor } from '@capacitor/core';
 
 function RoadSpeedBadge({ vehicle }: { vehicle: Vehicle }) {
-  const [speedInfo, setSpeedInfo] = useState<RoadSpeedInfo>(() => {
-    return getCachedRoadSpeed(vehicle.lat, vehicle.lng, vehicle.iconType) || 
-      determineRoadSpeedLimit(getCachedAddress(vehicle.lat, vehicle.lng) || '', undefined, undefined, vehicle.iconType);
+  const [speedInfo, setSpeedInfo] = useState<RoadSpeedInfo | null>(() => {
+    const cached = getCachedRoadSpeed(vehicle.lat, vehicle.lng, vehicle.iconType);
+    if (cached) return cached;
+    const cachedAddr = getCachedAddress(vehicle.lat, vehicle.lng);
+    if (cachedAddr && !cachedAddr.startsWith('Lat:')) {
+      return determineRoadSpeedLimit(cachedAddr, undefined, undefined, vehicle.iconType);
+    }
+    return null;
   });
   const [loading, setLoading] = useState(false);
 
@@ -30,8 +36,8 @@ function RoadSpeedBadge({ vehicle }: { vehicle: Vehicle }) {
     }
 
     getRealRoadSpeedLimit(vehicle.lat, vehicle.lng, vehicle.iconType).then((info) => {
-      if (isMounted && info) {
-        setSpeedInfo(info);
+      if (isMounted) {
+        if (info) setSpeedInfo(info);
         setLoading(false);
       }
     }).catch(() => {
@@ -42,13 +48,15 @@ function RoadSpeedBadge({ vehicle }: { vehicle: Vehicle }) {
   }, [vehicle.lat, vehicle.lng, vehicle.iconType]);
 
   const isSmart = vehicle.settings?.smartSpeedMode !== false;
-  const limitValue = isSmart ? (vehicle.settings?.detectedRoadSpeed || speedInfo.speedLimit) : (vehicle.settings?.speedLimit || 60);
+  const limitValue: number | null = isSmart
+    ? (vehicle.settings?.detectedRoadSpeed ?? speedInfo?.speedLimit ?? null)
+    : (vehicle.settings?.speedLimit ?? null);
 
   return (
-    <div className="flex items-center gap-1" title={isSmart ? `Limite Regulamentado da Via: ${speedInfo.roadType}` : `Limite Manual Configurado: ${limitValue} km/h`}>
+    <div className="flex items-center gap-1" title={limitValue != null ? (isSmart ? `Limite Regulamentado da Via: ${speedInfo?.roadType || 'Via identificada'}` : `Limite Manual Configurado: ${limitValue} km/h`) : 'Limite da via não disponível'}>
       <strong className="text-gray-900 font-mono flex items-center gap-1">
-        <span>{limitValue} km/h</span>
-        {isSmart && (
+        <span>{limitValue != null ? `${limitValue} km/h` : 'N/D'}</span>
+        {isSmart && limitValue != null && (
           <span className="text-[9px] bg-emerald-100 text-emerald-700 px-1 py-0.5 rounded font-sans font-bold">
             Via
           </span>
@@ -138,15 +146,6 @@ function MapTypeSelector() {
               className={`px-3 py-2 rounded-lg text-xs font-bold transition-all text-left whitespace-nowrap ${mapType === 'terrain' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-700 hover:bg-gray-100'}`}
             >
               ⛰️ Relevo
-            </button>
-            <button
-              onClick={() => {
-                alert('🌧️ Camada de Radar Meteorológico e Chuva em Tempo Real Ativada no Mapa!');
-                setIsOpen(false);
-              }}
-              className="px-3 py-2 rounded-lg text-xs font-bold transition-all text-left whitespace-nowrap text-blue-700 bg-blue-50 hover:bg-blue-100"
-            >
-              🌧️ Radar Meteorológico (Chuva)
             </button>
           </div>
 
@@ -612,14 +611,15 @@ function MapCenterControls({
   );
 }
 
-export function calculateSmartRoadSpeed(v: Vehicle): number {
+export function calculateSmartRoadSpeed(v: Vehicle): number | null {
   const cached = getCachedRoadSpeed(v.lat, v.lng, v.iconType);
   if (cached && cached.speedLimit) {
     return cached.speedLimit;
   }
   const cachedAddress = getCachedAddress(v.lat, v.lng) || '';
+  if (!cachedAddress) return null;
   const deduced = determineRoadSpeedLimit(cachedAddress, undefined, undefined, v.iconType);
-  return deduced.speedLimit || 60;
+  return deduced.speedLimit ?? null;
 }
 
 interface FleetTrackerProps {
@@ -730,8 +730,10 @@ export default function FleetTracker({
   const [showOnlyStops, setShowOnlyStops] = useState(false);
   const [showStreetViewModal, setShowStreetViewModal] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showInlineDiagnostic, setShowInlineDiagnostic] = useState(false);
 
   const openNativeStreetView = (lat: number, lng: number) => {
+    if (!Capacitor.isNativePlatform()) return;
     const isAndroid = /android/i.test(navigator.userAgent || '');
     const nativeUrl = `google.streetview:cbll=${lat},${lng}`;
     const webUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}`;
@@ -885,19 +887,19 @@ export default function FleetTracker({
   // Determine active effective speed limit for selected vehicle
   const currentSelected = vehicles.find(v => v.id === selectedVehicle?.id) || selectedVehicle;
   const isSmartMode = Boolean(currentSelected?.settings?.smartSpeedMode);
-  const effectiveLimit = isSmartMode
-    ? (currentSelected?.settings?.detectedRoadSpeed || calculateSmartRoadSpeed(currentSelected!))
-    : (currentSelected?.settings?.speedLimit || 60);
+  const effectiveLimit: number | null = isSmartMode
+    ? (currentSelected?.settings?.detectedRoadSpeed ?? (currentSelected ? calculateSmartRoadSpeed(currentSelected) : null))
+    : (currentSelected?.settings?.speedLimit ?? null);
 
   const currentSpeed = currentSelected?.speed || 0;
-  const isOverSpeed = Boolean(currentSelected && currentSpeed > effectiveLimit);
+  const isOverSpeed = Boolean(currentSelected && effectiveLimit != null && effectiveLimit > 0 && currentSpeed > effectiveLimit);
   const fleetCenter = React.useMemo(() => {
     const valid = vehicles.filter(v => {
       const lat = Number(v.lat);
       const lng = Number(v.lng);
       return !isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0;
     });
-    if (valid.length === 0) return { lat: -23.5226, lng: -46.5590 };
+    if (valid.length === 0) return { lat: 0, lng: 0 };
     // Prioriza veículo em movimento ou ignição ligada como centro inicial
     const activeMoving = valid.find(v => v.status === 'Moving' || (v.speed || 0) >= 4 || v.status === 'IgnitionOn');
     if (activeMoving) {
@@ -914,7 +916,8 @@ export default function FleetTracker({
       const lng = Number(v.lng);
       return !isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0;
     });
-    if (valid.length <= 1) return 16;
+    if (valid.length === 0) return 2;
+    if (valid.length === 1) return 16;
     const activeMoving = valid.find(v => v.status === 'Moving' || (v.speed || 0) >= 4 || v.status === 'IgnitionOn');
     if (activeMoving) return 16;
     return 12;
@@ -1497,17 +1500,24 @@ export default function FleetTracker({
 
           {/* Diagnostic Button */}
           {!isPublicView && (
-            <button
-              type="button"
-              onClick={() => {
-                console.log("Debug: currentSelected", currentSelected);
-                alert(`Status: ${currentSelected.status} | Velocidade: ${currentSelected.speed} km/h`);
-              }}
-              className="w-full mb-2.5 py-2 px-3 bg-gray-600 hover:bg-gray-700 active:scale-98 text-white text-xs font-bold rounded-xl shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
-            >
-              <span className="text-sm">📊</span>
-              <span>Diagnóstico do Rastreador</span>
-            </button>
+            <div className="mb-2.5">
+              <button
+                type="button"
+                onClick={() => setShowInlineDiagnostic(prev => !prev)}
+                className="w-full py-2 px-3 bg-gray-600 hover:bg-gray-700 active:scale-98 text-white text-xs font-bold rounded-xl shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <span className="text-sm">📊</span>
+                <span>{showInlineDiagnostic ? 'Ocultar Diagnóstico do Rastreador' : 'Diagnóstico do Rastreador'}</span>
+              </button>
+              {showInlineDiagnostic && (
+                <div className="mt-2 p-2.5 bg-slate-900 text-slate-100 rounded-xl text-[11px] font-mono space-y-1 border border-slate-700">
+                  <div>Status: <span className="text-blue-300 font-bold">{currentSelected.status}</span></div>
+                  <div>Velocidade: <span className="text-emerald-300 font-bold">{Math.round(currentSelected.speed || 0)} km/h</span></div>
+                  <div>IMEI/ID: <span className="text-amber-300">{currentSelected.trackerNumber || 'N/D'}</span></div>
+                  <div>GPS: <span className="text-slate-300">{Number(currentSelected.lat || 0).toFixed(5)}, {Number(currentSelected.lng || 0).toFixed(5)}</span></div>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Telemetry Status Grid */}
@@ -1545,10 +1555,10 @@ export default function FleetTracker({
               <div className="flex items-center gap-1.5 mt-0.5">
                 <div className="flex gap-0.5">
                   {[1,2,3,4].map(bar => {
-                    const sats = currentSelected.satellites || 12;
-                    const isActive = sats >= (bar * 2);
+                    const sats = typeof currentSelected.satellites === 'number' ? currentSelected.satellites : null;
+                    const isActive = sats != null && sats >= (bar * 2);
                     let color = 'bg-gray-200';
-                    if (isActive) {
+                    if (isActive && sats != null) {
                       if (sats >= 8) color = 'bg-emerald-500';
                       else if (sats >= 4) color = 'bg-blue-500';
                       else color = 'bg-red-500';
@@ -1558,7 +1568,9 @@ export default function FleetTracker({
                     );
                   })}
                 </div>
-                <span className="text-[10px] text-gray-600 font-bold font-mono">{(currentSelected.satellites || 12)} sat</span>
+                <span className="text-[10px] text-gray-600 font-bold font-mono">
+                  {typeof currentSelected.satellites === 'number' ? `${currentSelected.satellites} sat` : 'N/D'}
+                </span>
               </div>
             </div>
           </div>
@@ -1748,15 +1760,17 @@ export default function FleetTracker({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openNativeStreetView(currentSelected.lat, currentSelected.lng)}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center gap-1.5 active:scale-95 cursor-pointer"
-                  title="Abrir diretamente no app do Google Maps"
-                >
-                  <span>Google Maps Nativo</span>
-                  <span>↗</span>
-                </button>
+                {Capacitor.isNativePlatform() && (
+                  <button
+                    type="button"
+                    onClick={() => openNativeStreetView(currentSelected.lat, currentSelected.lng)}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow flex items-center gap-1.5 active:scale-95 cursor-pointer"
+                    title="Abrir diretamente no app do Google Maps"
+                  >
+                    <span>Google Maps Nativo</span>
+                    <span>↗</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowStreetViewModal(false)}
@@ -1768,14 +1782,24 @@ export default function FleetTracker({
             </div>
 
             {/* Embedded Interactive 360 View */}
-            <div className="flex-1 w-full bg-black relative min-h-[300px]">
-              <iframe
-                title="Google Maps Street View 360"
-                src={`https://maps.google.com/maps?q=&layer=c&cbll=${currentSelected.lat},${currentSelected.lng}&cbp=11,0,0,0,0&output=svembed`}
-                className="w-full h-full border-0 absolute inset-0"
-                allowFullScreen
-                loading="lazy"
-              />
+            <div className="flex-1 w-full bg-black relative min-h-[300px] flex items-center justify-center">
+              {Capacitor.isNativePlatform() ? (
+                <iframe
+                  title="Google Maps Street View 360"
+                  src={`https://maps.google.com/maps?q=&layer=c&cbll=${currentSelected.lat},${currentSelected.lng}&cbp=11,0,0,0,0&output=svembed`}
+                  className="w-full h-full border-0 absolute inset-0"
+                  allowFullScreen
+                  loading="lazy"
+                />
+              ) : (
+                <div className="text-center p-6 max-w-md space-y-2 text-slate-300">
+                  <div className="text-3xl">🛰️</div>
+                  <p className="text-sm font-bold text-white">Street View 360° disponível apenas no APK instalado</p>
+                  <p className="text-xs text-slate-400">
+                    No modo Preview, as conexões externas ficam restritas exclusivamente à Flespi.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Modal Footer */}

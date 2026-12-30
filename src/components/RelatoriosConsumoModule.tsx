@@ -1,4 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { collection, doc } from 'firebase/firestore';
+import { safeOnSnapshot, safeSetDoc, safeDeleteDoc } from '../utils/firestoreWrapper';
+import { db, cleanFirestoreData, isFirestoreEnabled } from '../lib/firebase';
 import { Vehicle, SavedRoute, Driver, FineRecord } from '../types';
 import { 
   Calculator, FileText, Download, Fuel, DollarSign, Calendar, 
@@ -56,10 +59,11 @@ export default function RelatoriosConsumoModule({
   const [fineVehicleId, setFineVehicleId] = useState<string>(vehicles[0]?.id || '');
   const [fineDriverName, setFineDriverName] = useState<string>('');
   const [fineDate, setFineDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
-  const [fineAmount, setFineAmount] = useState<number>(195.23);
-  const [fineDescription, setFineDescription] = useState<string>('Excesso de velocidade até 20% acima do limite');
+  const [fineAmount, setFineAmount] = useState<number>(0);
+  const [fineDescription, setFineDescription] = useState<string>('');
   const [fineFilterVehicle, setFineFilterVehicle] = useState<string>('todos');
   const [fineFilterPeriod, setFineFilterPeriod] = useState<'todos' | '7dias' | '30dias' | '90dias'>('30dias');
+  const finesMigratedRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -67,9 +71,48 @@ export default function RelatoriosConsumoModule({
     } catch {}
   }, [fines]);
 
+  // Firestore real-time sync for fines (active only on native APK; preview stays 100% offline)
+  useEffect(() => {
+    if (!isFirestoreEnabled) return;
+    const unsubscribe = safeOnSnapshot(
+      collection(db, 'fines'),
+      (snapshot) => {
+        const cloudList: FineRecord[] = snapshot.docs.map((docSnap: any) => ({
+          id: docSnap.id,
+          ...docSnap.data()
+        } as FineRecord));
+
+        if (cloudList.length > 0) {
+          finesMigratedRef.current = true;
+          cloudList.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+          setFines(cloudList);
+        } else if (!finesMigratedRef.current) {
+          finesMigratedRef.current = true;
+          try {
+            const raw = localStorage.getItem(FINES_STORAGE_KEY);
+            if (raw) {
+              const localList = JSON.parse(raw);
+              if (Array.isArray(localList) && localList.length > 0) {
+                localList.forEach((f: FineRecord) => {
+                  if (f && f.id && f.description) {
+                    safeSetDoc(doc(db, 'fines', f.id), cleanFirestoreData(f), { merge: true }).catch(() => {});
+                  }
+                });
+              }
+            }
+          } catch {}
+        }
+      },
+      (error) => {
+        console.warn('Fines Firestore sync warning:', error);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
   // State for Sleep & SOS (Option 5)
-  const [sosPhoneNumber, setSosPhoneNumber] = useState<string>('(11) 99876-5432');
-  const [sosContactName, setSosContactName] = useState<string>('Central de Segurança GKD');
+  const [sosPhoneNumber, setSosPhoneNumber] = useState<string>('');
+  const [sosContactName, setSosContactName] = useState<string>('Central de Segurança');
 
   const activeVehicle = vehicles.find(v => v.id === selectedVehicleId) || vehicles[0];
 
@@ -90,22 +133,46 @@ export default function RelatoriosConsumoModule({
 
     const newFine: FineRecord = {
       id: `fine-${Date.now()}`,
-      vehicleId: fineVehicleId || vehicles[0]?.id || 'v1',
+      vehicleId: fineVehicleId || vehicles[0]?.id || '',
       driverName: fineDriverName.trim() || 'Motorista Não Atribuído',
       date: fineDate || new Date().toISOString().split('T')[0],
       amount: Number(fineAmount),
       description: fineDescription.trim()
     };
 
+    if (isFirestoreEnabled) {
+      safeSetDoc(doc(db, 'fines', newFine.id), cleanFirestoreData(newFine), { merge: true }).catch((err) => {
+        console.error('Erro ao salvar multa na nuvem:', err);
+      });
+    }
+
     setFines(prev => [newFine, ...prev]);
-    if (showToast) showToast(`🚨 Multa de R$ ${newFine.amount.toFixed(2)} cadastrada com sucesso!`);
+    if (showToast) {
+      showToast(
+        isFirestoreEnabled
+          ? `🚨 Multa de R$ ${newFine.amount.toFixed(2)} salva na nuvem!`
+          : `🚨 Multa de R$ ${newFine.amount.toFixed(2)} salva localmente (preview offline).`
+      );
+    }
     setFineDescription('');
+    setFineAmount(0);
   };
 
   const handleDeleteFine = (id: string) => {
     if (confirm('Tem certeza que deseja excluir este registro de multa?')) {
+      if (isFirestoreEnabled) {
+        safeDeleteDoc(doc(db, 'fines', id)).catch((err) => {
+          console.error('Erro ao excluir multa na nuvem:', err);
+        });
+      }
       setFines(prev => prev.filter(f => f.id !== id));
-      if (showToast) showToast('🗑️ Registro de multa removido.');
+      if (showToast) {
+        showToast(
+          isFirestoreEnabled
+            ? '🗑️ Registro de multa removido da nuvem.'
+            : '🗑️ Registro de multa removido localmente (preview offline).'
+        );
+      }
     }
   };
 
@@ -135,7 +202,7 @@ export default function RelatoriosConsumoModule({
       csvContent += "Placa,Veiculo,Odometro Total (km),Odometro Dia (km),Velocidade Atual (km/h),Nivel Bateria (%),Status\n";
 
       selectedVehicles.forEach(v => {
-        csvContent += `"${v.licensePlate}","${v.name}",${v.totalMileage || 0},${v.dailyMileage || 0},${v.speed || 0},${v.batteryLevel || 100},"${v.status}"\n`;
+        csvContent += `"${v.licensePlate}","${v.name}",${v.totalMileage || 0},${v.dailyMileage || 0},${v.speed || 0},${v.batteryLevel != null ? Math.round(v.batteryLevel) : 'N/D'},"${v.status}"\n`;
       });
 
       const encodedUri = encodeURI(csvContent);
@@ -896,7 +963,7 @@ export default function RelatoriosConsumoModule({
                     <div>
                       <span className="font-bold text-gray-900 text-sm block">{v.name} ({v.licensePlate})</span>
                       <span className="text-xs text-gray-500">
-                        Bateria 12V: {v.externalVoltage ? `${v.externalVoltage.toFixed(1)}V` : '13.8V'}
+                        Bateria 12V: {v.externalVoltage != null ? `${v.externalVoltage.toFixed(1)}V` : 'N/D'}
                       </span>
                     </div>
                   </div>

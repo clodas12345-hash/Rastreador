@@ -50,6 +50,12 @@ export default function RouteManagerModal({
   useEffect(() => {
     if (!isOpen) return;
     if (!isFirestoreEnabled) {
+      try {
+        const localRoutes = JSON.parse(localStorage.getItem('gkd_saved_routes') || '[]');
+        setRoutes(Array.isArray(localRoutes) ? localRoutes : []);
+      } catch {
+        setRoutes([]);
+      }
       setLoading(false);
       return;
     }
@@ -128,8 +134,21 @@ export default function RouteManagerModal({
       };
 
       const cleanedRoute = cleanFirestoreData(newRoute);
-      await safeAddDoc(collection(db, 'trajetos'), cleanedRoute);
-      setSuccessMsg('Trajeto salvo com sucesso no Firestore!');
+      if (isFirestoreEnabled) {
+        await safeAddDoc(collection(db, 'trajetos'), cleanedRoute);
+        setSuccessMsg('Trajeto salvo com sucesso no Firestore!');
+      } else {
+        const localEntry: SavedRoute = {
+          id: `local_route_${Date.now()}`,
+          ...(cleanedRoute as any),
+        };
+        const updatedLocal = [localEntry, ...routes];
+        setRoutes(updatedLocal);
+        try {
+          localStorage.setItem('gkd_saved_routes', JSON.stringify(updatedLocal));
+        } catch {}
+        setSuccessMsg('Trajeto salvo localmente (preview offline)!');
+      }
       setRouteName('');
       setRouteNotes('');
       if (isRecording) onStopRecording();
@@ -155,7 +174,15 @@ export default function RouteManagerModal({
       return;
     }
     try {
-      await safeDeleteDoc(doc(db, 'trajetos', id));
+      if (isFirestoreEnabled) {
+        await safeDeleteDoc(doc(db, 'trajetos', id));
+      } else {
+        const updatedLocal = routes.filter(r => r.id !== id);
+        setRoutes(updatedLocal);
+        try {
+          localStorage.setItem('gkd_saved_routes', JSON.stringify(updatedLocal));
+        } catch {}
+      }
       if (activeRoute?.id === id) {
         onSelectRouteForMap(null);
       }
@@ -431,7 +458,7 @@ export default function RouteManagerModal({
                     <span>
                       {recordingPoints.length >= 2
                         ? `✅ ${recordingPoints.length} pontos gravados do GPS`
-                        : '⚡ Simulação automática de rota (12 pontos GPS)'}
+                        : '⚠️ Nenhuma gravação ativa (inicie no mapa para capturar pontos reais)'}
                     </span>
                   </div>
                 </div>
@@ -465,7 +492,7 @@ export default function RouteManagerModal({
                   className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-bold rounded-lg shadow-sm transition-colors flex items-center gap-2"
                 >
                   <Save className="w-4 h-4" />
-                  {saving ? 'Salvando no Firestore...' : 'Confirmar e Salvar Trajeto'}
+                  {saving ? 'Salvando...' : isFirestoreEnabled ? 'Confirmar e Salvar no Firestore' : 'Confirmar e Salvar Localmente'}
                 </button>
               </div>
             </div>
