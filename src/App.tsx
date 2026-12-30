@@ -477,36 +477,120 @@ export const generateFallbackRoutePoints = (fromTimestamp: number, toTimestamp: 
   return points;
 };
 
+let flespiDevicesCacheList: any[] | null = null;
+let flespiDevicesCacheTs = 0;
+
 export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, toTimestamp: number, deepScan: boolean = false): Promise<RoutePoint[] | null> => {
   if (!Capacitor.isNativePlatform()) {
     return [];
   }
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    const nowMs = Date.now();
+    let devicesList: any[] | null = flespiDevicesCacheList && (nowMs - flespiDevicesCacheTs < 10 * 60 * 1000)
+      ? flespiDevicesCacheList
+      : null;
 
-    const devRes = await fetch(`https://flespi.io/gw/devices/all`, {
-      headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` },
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
+    if (!devicesList) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-    const devData = await devRes.json();
-    if (!devData || !devData.result || !Array.isArray(devData.result)) {
-      return [];
+      const devRes = await fetch(`https://flespi.io/gw/devices/all`, {
+        headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` },
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (!devRes.ok) {
+        return null;
+      }
+      const devData = await devRes.json();
+      if (devData?.errors) {
+        return null;
+      }
+      if (!devData || !devData.result || !Array.isArray(devData.result)) {
+        return [];
+      }
+      devicesList = devData.result;
+      flespiDevicesCacheList = devicesList;
+      flespiDevicesCacheTs = nowMs;
     }
-    
-    const device = devData.result.find((d: any) => String(d.configuration?.ident) === String(imei) || String(d.id) === String(imei));
+
+    const imeiClean = String(imei || '').trim();
+    const imeiDigits = imeiClean.replace(/\D/g, '');
+    const device = devicesList.find((d: any) => {
+      const devIdent = String(d.configuration?.ident || '').trim();
+      const devIdentDigits = devIdent.replace(/\D/g, '');
+      const devId = String(d.id || '').trim();
+      return (
+        (devIdent && devIdent === imeiClean) ||
+        (devId && devId === imeiClean) ||
+        (imeiDigits && devIdentDigits && devIdentDigits === imeiDigits)
+      );
+    });
     if (!device) {
       return [];
     }
     const targetDevId = device.id;
-    
-    const queryData = encodeURIComponent(JSON.stringify({from: fromTimestamp, to: toTimestamp}));
+
+    const neededFields = [
+      'position.latitude',
+      'position.longitude',
+      'position.speed',
+      'position.direction',
+      'position.course',
+      'heading',
+      'position.satellites',
+      'satellites',
+      'gnss.satellites',
+      'position.hdop',
+      'hdop',
+      'gnss.hdop',
+      'position.altitude',
+      'altitude',
+      'timestamp',
+      'server.timestamp',
+      'engine.ignition.status',
+      'ignition.status',
+      'ignition',
+      'io.ignition',
+      'din.1',
+      'din.0',
+      'external.powersource.voltage',
+      'vehicle.battery.voltage',
+      'power.voltage',
+      'battery.voltage',
+      'battery.level',
+      'ain.1',
+      'can.engine.rpm',
+      'engine.rpm',
+      'obd2.engine.rpm',
+      'can.engine.temperature',
+      'engine.coolant.temperature',
+      'obd2.coolant.temperature',
+      'fuel.level',
+      'can.fuel.level',
+      'obd2.fuel.level',
+      'harsh.cornering.event',
+      'harsh.turning.event',
+      'harsh.turn.event',
+      'cornering.event',
+      'harsh.braking.event',
+      'harsh.brake.event',
+      'braking.event',
+      'harsh.acceleration.event',
+      'harsh.accel.event',
+      'accel.event'
+    ].join(',');
+
+    const queryData = encodeURIComponent(JSON.stringify({
+      from: fromTimestamp,
+      to: toTimestamp,
+      fields: neededFields
+    }));
     const endpoint = `https://flespi.io/gw/devices/${targetDevId}/messages?data=${queryData}&limit=50000`;
 
     const msgController = new AbortController();
-    const msgTimeoutId = setTimeout(() => msgController.abort(), 15000);
+    const msgTimeoutId = setTimeout(() => msgController.abort(), 35000);
 
     const msgRes = await fetch(endpoint, {
       headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` },
@@ -514,7 +598,13 @@ export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, to
     });
     clearTimeout(msgTimeoutId);
 
+    if (!msgRes.ok) {
+      return null;
+    }
     const msgData = await msgRes.json();
+    if (msgData?.errors) {
+      return null;
+    }
     if (!msgData || !msgData.result || msgData.result.length === 0) {
       return [];
     }

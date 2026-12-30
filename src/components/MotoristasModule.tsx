@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Vehicle, Driver, RoutePoint } from '../types';
 import { 
@@ -11,6 +11,8 @@ import { fetchGoogleContacts, GoogleContact } from '../utils/googleContacts';
 import {
   analyzeRouteTelemetry,
   resolveRoadSpeedLimitsForPoints,
+  getVehicleHistoryMetricsCache,
+  saveVehicleHistoryMetricsCache,
 } from '../utils/telemetryAnalysis';
 
 interface Driver30DayMetrics {
@@ -25,6 +27,9 @@ interface Driver30DayMetrics {
   ecoScore: number | null;
   pointsCount: number;
   periodLabel: string;
+  isPartialPeriod?: boolean;
+  roadSpeedVerified?: boolean;
+  source?: 'history_30d' | 'history_7d' | 'historico_cache';
   updatedAt: number;
 }
 
@@ -114,6 +119,15 @@ export default function MotoristasModule({
     return {};
   });
   const [isSyncingMetrics, setIsSyncingMetrics] = useState(false);
+  const [syncStatusByDriver, setSyncStatusByDriver] = useState<Record<string, string>>({});
+  const metricsRef = useRef<Record<string, Driver30DayMetrics>>(metricsByDriver);
+
+  useEffect(() => {
+    metricsRef.current = metricsByDriver;
+    try {
+      localStorage.setItem(METRICS_CACHE_KEY, JSON.stringify(metricsByDriver));
+    } catch {}
+  }, [metricsByDriver]);
 
   useEffect(() => {
     try {
@@ -121,11 +135,42 @@ export default function MotoristasModule({
     } catch {}
   }, [drivers]);
 
+  // Hidrata imediatamente com qualquer relatório real já gerado no módulo Histórico
   useEffect(() => {
-    try {
-      localStorage.setItem(METRICS_CACHE_KEY, JSON.stringify(metricsByDriver));
-    } catch {}
-  }, [metricsByDriver]);
+    if (drivers.length === 0 || vehicles.length === 0) return;
+    setMetricsByDriver(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const driver of drivers) {
+        const assignedVeh = vehicles.find(v => v.id === driver.assignedVehicleId);
+        if (!assignedVeh) continue;
+        const cachedHist = getVehicleHistoryMetricsCache(assignedVeh.id, assignedVeh.trackerNumber);
+        if (!cachedHist) continue;
+        const current = next[driver.id];
+        if (!current || (current.ecoScore === null && cachedHist.ecoScore !== null) || cachedHist.updatedAt > current.updatedAt) {
+          next[driver.id] = {
+            distanceKm: cachedHist.distanceKm,
+            movingTimeMs: cachedHist.movingTimeMs,
+            idleTimeMs: cachedHist.idleTimeMs,
+            harshBrakingCount: cachedHist.harshBrakingCount,
+            sharpTurnsCount: cachedHist.sharpTurnsCount,
+            harshAccelCount: cachedHist.harshAccelCount,
+            overspeedCount: cachedHist.overspeedCount,
+            unverifiedHighSpeedCount: cachedHist.unverifiedHighSpeedCount,
+            ecoScore: cachedHist.ecoScore,
+            pointsCount: cachedHist.pointsCount,
+            periodLabel: cachedHist.periodLabel,
+            isPartialPeriod: cachedHist.isPartialPeriod,
+            roadSpeedVerified: cachedHist.roadSpeedVerified,
+            source: 'historico_cache',
+            updatedAt: cachedHist.updatedAt,
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [drivers, vehicles]);
 
   const syncDrivers30DayTelemetry = useCallback(async (forceRefresh = false) => {
     if (!Capacitor.isNativePlatform() || !fetchFlespiHistory) return;
@@ -135,16 +180,24 @@ export default function MotoristasModule({
     const nowMs = Date.now();
     const toTs = Math.floor(nowMs / 1000);
     const thirtyDaysAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
-    const nextMetrics: Record<string, Driver30DayMetrics> = { ...metricsByDriver };
+    const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
     let updatedCount = 0;
+
+    const formatBr = (ms: number) => {
+      const d = new Date(ms);
+      return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
 
     try {
       for (const driver of drivers) {
         const assignedVeh = vehicles.find(v => v.id === driver.assignedVehicleId);
-        if (!assignedVeh || !assignedVeh.trackerNumber) continue;
+        if (!assignedVeh || !assignedVeh.trackerNumber) {
+          setSyncStatusByDriver(prev => ({ ...prev, [driver.id]: 'Sem rastreador/IMEI vinculado' }));
+          continue;
+        }
 
-        const existing = nextMetrics[driver.id];
-        if (!forceRefresh && existing && nowMs - existing.updatedAt < METRICS_CACHE_TTL_MS) {
+        const existing = metricsRef.current[driver.id];
+        if (!forceRefresh && existing && existing.pointsCount > 0 && nowMs - existing.updatedAt < METRICS_CACHE_TTL_MS) {
           continue;
         }
 
@@ -159,81 +212,178 @@ export default function MotoristasModule({
             }
           }
         }
-        const fromTs = Math.floor(fromMs / 1000);
 
-        const formatBr = (ms: number) => {
-          const d = new Date(ms);
-          return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
-        };
-        const periodLabel = `${formatBr(fromMs)} a ${formatBr(nowMs)}`;
+        setSyncStatusByDriver(prev => ({ ...prev, [driver.id]: 'Buscando histórico de 30 dias...' }));
+        let usedSource: 'history_30d' | 'history_7d' = 'history_30d';
+        let isPartialPeriod = false;
+        let usedFromMs = fromMs;
 
-        const points = await fetchFlespiHistory(assignedVeh.trackerNumber, fromTs, toTs, false);
-        if (!points) {
-          // Erro transitório de rede — mantém cache anterior se existir
+        let points = await fetchFlespiHistory(
+          assignedVeh.trackerNumber,
+          Math.floor(fromMs / 1000),
+          toTs,
+          false
+        );
+
+        // Se o pacote de 30 dias falhar (timeout/limite Flespi), tenta automaticamente os últimos 7 dias reais
+        if (points === null && fromMs < sevenDaysAgoMs) {
+          setSyncStatusByDriver(prev => ({ ...prev, [driver.id]: '30d lento — buscando últimos 7 dias...' }));
+          usedFromMs = sevenDaysAgoMs;
+          usedSource = 'history_7d';
+          isPartialPeriod = true;
+          points = await fetchFlespiHistory(
+            assignedVeh.trackerNumber,
+            Math.floor(sevenDaysAgoMs / 1000),
+            toTs,
+            false
+          );
+        }
+
+        const periodLabel = `${formatBr(usedFromMs)} a ${formatBr(nowMs)}`;
+
+        if (points === null) {
+          // Mantém cache existente (ex.: último relatório do Histórico), mas informa falha
+          setSyncStatusByDriver(prev => ({
+            ...prev,
+            [driver.id]: 'Limite Flespi / sem resposta — usando dados atuais',
+          }));
           continue;
         }
 
         if (points.length === 0) {
-          nextMetrics[driver.id] = {
-            distanceKm: 0,
-            movingTimeMs: 0,
-            idleTimeMs: 0,
-            harshBrakingCount: 0,
-            sharpTurnsCount: 0,
-            harshAccelCount: 0,
-            overspeedCount: 0,
-            unverifiedHighSpeedCount: 0,
-            ecoScore: null,
-            pointsCount: 0,
-            periodLabel,
-            updatedAt: nowMs,
-          };
-          updatedCount++;
+          setSyncStatusByDriver(prev => ({
+            ...prev,
+            [driver.id]: 'Sem posições GPS no período — exibindo dados atuais',
+          }));
+          if (!existing || existing.pointsCount === 0) {
+            setMetricsByDriver(prev => ({
+              ...prev,
+              [driver.id]: {
+                distanceKm: 0,
+                movingTimeMs: 0,
+                idleTimeMs: 0,
+                harshBrakingCount: 0,
+                sharpTurnsCount: 0,
+                harshAccelCount: 0,
+                overspeedCount: 0,
+                unverifiedHighSpeedCount: 0,
+                ecoScore: null,
+                pointsCount: 0,
+                periodLabel,
+                updatedAt: nowMs,
+              },
+            }));
+          }
           continue;
         }
 
-        const roadSpeedMap = await resolveRoadSpeedLimitsForPoints(points, assignedVeh.iconType);
-        const analysis = analyzeRouteTelemetry({
+        // FASE 1: Exibe imediatamente as métricas reais calculadas sem esperar o OpenStreetMap
+        const baseAnalysis = analyzeRouteTelemetry({
           vehicle: assignedVeh,
           points,
-          fromTsMs: fromMs,
+          fromTsMs: usedFromMs,
+          toTsMs: nowMs,
+          deepScanMode: false,
+        });
+
+        const baseMetric: Driver30DayMetrics = {
+          distanceKm: baseAnalysis.distanceKm,
+          movingTimeMs: baseAnalysis.movingTimeMs,
+          idleTimeMs: baseAnalysis.idleTimeMs,
+          harshBrakingCount: baseAnalysis.harshBrakingCount,
+          sharpTurnsCount: baseAnalysis.sharpTurnsCount,
+          harshAccelCount: baseAnalysis.harshAccelCount,
+          overspeedCount: baseAnalysis.overspeedCount,
+          unverifiedHighSpeedCount: baseAnalysis.unverifiedHighSpeedCount,
+          ecoScore: baseAnalysis.ecoScore,
+          pointsCount: points.length,
+          periodLabel,
+          isPartialPeriod,
+          roadSpeedVerified: false,
+          source: usedSource,
+          updatedAt: nowMs,
+        };
+
+        setMetricsByDriver(prev => ({ ...prev, [driver.id]: baseMetric }));
+        setSyncStatusByDriver(prev => ({ ...prev, [driver.id]: 'Validando limites reais das vias...' }));
+        updatedCount++;
+
+        // FASE 2: Enriquece com limites reais das vias via OpenStreetMap (rápido e limitado)
+        const isSmartRoadMode = assignedVeh.settings?.smartSpeedMode !== false;
+        const roadSpeedMap = isSmartRoadMode
+          ? await resolveRoadSpeedLimitsForPoints(points, assignedVeh.iconType, {
+              maxCells: 36,
+              maxNominatimFallback: 4,
+            })
+          : undefined;
+
+        const finalAnalysis = analyzeRouteTelemetry({
+          vehicle: assignedVeh,
+          points,
+          fromTsMs: usedFromMs,
           toTsMs: nowMs,
           deepScanMode: false,
           roadSpeedMap,
         });
 
-        nextMetrics[driver.id] = {
-          distanceKm: analysis.distanceKm,
-          movingTimeMs: analysis.movingTimeMs,
-          idleTimeMs: analysis.idleTimeMs,
-          harshBrakingCount: analysis.harshBrakingCount,
-          sharpTurnsCount: analysis.sharpTurnsCount,
-          harshAccelCount: analysis.harshAccelCount,
-          overspeedCount: analysis.overspeedCount,
-          unverifiedHighSpeedCount: analysis.unverifiedHighSpeedCount,
-          ecoScore: analysis.ecoScore,
+        const finalMetric: Driver30DayMetrics = {
+          distanceKm: finalAnalysis.distanceKm,
+          movingTimeMs: finalAnalysis.movingTimeMs,
+          idleTimeMs: finalAnalysis.idleTimeMs,
+          harshBrakingCount: finalAnalysis.harshBrakingCount,
+          sharpTurnsCount: finalAnalysis.sharpTurnsCount,
+          harshAccelCount: finalAnalysis.harshAccelCount,
+          overspeedCount: finalAnalysis.overspeedCount,
+          unverifiedHighSpeedCount: finalAnalysis.unverifiedHighSpeedCount,
+          ecoScore: finalAnalysis.ecoScore,
           pointsCount: points.length,
           periodLabel,
-          updatedAt: nowMs,
+          isPartialPeriod,
+          roadSpeedVerified: !isSmartRoadMode || Boolean(roadSpeedMap && roadSpeedMap.size > 0),
+          source: usedSource,
+          updatedAt: Date.now(),
         };
-        updatedCount++;
+
+        setMetricsByDriver(prev => ({ ...prev, [driver.id]: finalMetric }));
+        saveVehicleHistoryMetricsCache({
+          vehicleId: assignedVeh.id,
+          trackerNumber: assignedVeh.trackerNumber,
+          distanceKm: finalAnalysis.distanceKm,
+          movingTimeMs: finalAnalysis.movingTimeMs,
+          idleTimeMs: finalAnalysis.idleTimeMs,
+          stoppedTimeMs: finalAnalysis.stoppedTimeMs,
+          harshBrakingCount: finalAnalysis.harshBrakingCount,
+          sharpTurnsCount: finalAnalysis.sharpTurnsCount,
+          harshAccelCount: finalAnalysis.harshAccelCount,
+          overspeedCount: finalAnalysis.overspeedCount,
+          unverifiedHighSpeedCount: finalAnalysis.unverifiedHighSpeedCount,
+          ecoScore: finalAnalysis.ecoScore,
+          pointsCount: points.length,
+          periodLabel,
+          fromMs: usedFromMs,
+          toMs: nowMs,
+          isPartialPeriod,
+          roadSpeedVerified: finalMetric.roadSpeedVerified,
+          updatedAt: finalMetric.updatedAt,
+        });
+
+        setSyncStatusByDriver(prev => ({ ...prev, [driver.id]: '' }));
       }
 
-      setMetricsByDriver(nextMetrics);
       if (forceRefresh && showToast) {
         showToast(
           updatedCount > 0
-            ? `✅ Eco-Driving atualizado com histórico real dos últimos 30 dias!`
-            : `ℹ️ Nenhum novo dado de telemetria disponível no momento.`
+            ? `✅ Eco-Driving atualizado com dados reais!`
+            : `ℹ️ Sem novos dados no histórico agora — confira o status em cada cartão.`
         );
       }
     } catch (err) {
-      console.warn('Erro ao sincronizar histórico de 30 dias dos motoristas:', err);
-      if (forceRefresh && showToast) showToast('⚠️ Não foi possível atualizar a telemetria de 30 dias.');
+      console.warn('Erro ao sincronizar histórico dos motoristas:', err);
+      if (forceRefresh && showToast) showToast('⚠️ Não foi possível atualizar a telemetria agora.');
     } finally {
       setIsSyncingMetrics(false);
     }
-  }, [drivers, vehicles, fetchFlespiHistory, metricsByDriver, showToast]);
+  }, [drivers, vehicles, fetchFlespiHistory, showToast]);
 
   useEffect(() => {
     if (Capacitor.isNativePlatform() && fetchFlespiHistory && drivers.length > 0) {
@@ -521,13 +671,25 @@ export default function MotoristasModule({
             const assignedVeh = vehicles.find(v => v.id === driver.assignedVehicleId);
             const metrics = metricsByDriver[driver.id];
             const hasMetrics = Boolean(metrics && metrics.ecoScore !== null);
+            const driverStatusMsg = syncStatusByDriver[driver.id] || '';
 
-            const harshBraking = metrics ? metrics.harshBrakingCount : 0;
-            const sharpTurns = metrics ? metrics.sharpTurnsCount : 0;
-            const harshAccel = metrics ? metrics.harshAccelCount : 0;
-            const overspeed = metrics ? metrics.overspeedCount : 0;
-            const totalKm = metrics ? metrics.distanceKm : 0;
-            const idleLabel = metrics ? formatIdleHours(metrics.idleTimeMs) : '—';
+            // Quando o histórico de 30d ainda não carregou, usa os parâmetros reais atuais do veículo (sem inventar nota)
+            const liveOdometer = assignedVeh ? Math.round(assignedVeh.totalMileage || 0) : 0;
+            const liveDailyKm = assignedVeh ? Number((assignedVeh.dailyMileage || 0).toFixed(1)) : 0;
+            const liveBraking = assignedVeh?.harshBraking ?? 0;
+            const liveTurns = assignedVeh?.sharpTurns ?? 0;
+            const liveSpeed = assignedVeh?.speed ?? 0;
+            const liveRoadLimit = assignedVeh?.settings?.smartSpeedMode !== false
+              ? (assignedVeh?.settings?.detectedRoadSpeed || null)
+              : (assignedVeh?.settings?.speedLimit || null);
+            const liveOverspeedNow = liveRoadLimit !== null && liveSpeed > liveRoadLimit + 3 ? 1 : 0;
+
+            const harshBraking = hasMetrics ? metrics.harshBrakingCount : liveBraking;
+            const sharpTurns = hasMetrics ? metrics.sharpTurnsCount : liveTurns;
+            const harshAccel = hasMetrics ? metrics.harshAccelCount : 0;
+            const overspeed = hasMetrics ? metrics.overspeedCount : liveOverspeedNow;
+            const totalKm = hasMetrics ? metrics.distanceKm : liveDailyKm;
+            const idleLabel = hasMetrics ? formatIdleHours(metrics.idleTimeMs) : `${liveSpeed} km/h`;
             const computedScore: number | null = hasMetrics ? metrics.ecoScore : null;
             const scoreBadge = getScoreBadge(computedScore);
 
@@ -583,7 +745,7 @@ export default function MotoristasModule({
                     </div>
                   </div>
 
-                  {/* Eco-Driving Score Section (Últimos 30 dias reais) */}
+                  {/* Eco-Driving Score Section */}
                   <div className="mb-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white p-3.5 rounded-xl">
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1">
@@ -591,56 +753,72 @@ export default function MotoristasModule({
                         Eco-Driving {metrics?.periodLabel ? `(${metrics.periodLabel})` : '(30 dias)'}
                       </span>
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-black border whitespace-nowrap ${scoreBadge.color}`}>
-                        {scoreBadge.label}
+                        {hasMetrics && metrics.isPartialPeriod ? 'Últ. 7 dias' : scoreBadge.label}
                       </span>
                     </div>
 
                     <div className="flex items-baseline gap-2 mb-2">
                       <span className={`text-3xl font-black font-mono ${
-                        computedScore === null ? 'text-slate-400' :
+                        computedScore === null ? 'text-slate-300' :
                         computedScore >= 75 ? 'text-emerald-400' :
                         computedScore >= 60 ? 'text-amber-400' : 'text-red-400'
                       }`}>
-                        {computedScore !== null ? computedScore : '—'}
+                        {computedScore !== null ? computedScore : (liveOdometer > 0 ? `${liveOdometer.toLocaleString('pt-BR')} km` : '—')}
                       </span>
-                      <span className="text-xs text-slate-300 font-bold">
-                        {computedScore !== null ? '/ 100 pontos' : 'aguardando histórico real'}
+                      <span className="text-[11px] text-slate-300 font-bold">
+                        {computedScore !== null
+                          ? `/ 100 pontos${metrics.source === 'historico_cache' ? ' (relatório)' : ''}`
+                          : (assignedVeh ? 'odômetro atual • gere histórico p/ nota' : 'sem veículo')}
                       </span>
                     </div>
 
                     <div className="w-full bg-slate-700 h-2 rounded-full overflow-hidden">
                       <div 
                         className={`h-full transition-all duration-500 ${
-                          computedScore === null ? 'bg-slate-600' :
+                          computedScore === null ? 'bg-blue-500/40' :
                           computedScore >= 90 ? 'bg-emerald-400' :
                           computedScore >= 75 ? 'bg-green-400' :
                           computedScore >= 60 ? 'bg-amber-400' : 'bg-red-500'
                         }`}
-                        style={{ width: `${computedScore ?? 0}%` }}
+                        style={{ width: `${computedScore ?? (assignedVeh ? 15 : 0)}%` }}
                       />
                     </div>
+
+                    {driverStatusMsg && (
+                      <div className="mt-2 text-[10px] text-amber-300 font-medium flex items-center gap-1.5">
+                        {isSyncingMetrics && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                        <span>{driverStatusMsg}</span>
+                      </div>
+                    )}
+                    {!hasMetrics && assignedVeh && !driverStatusMsg && (
+                      <div className="mt-2 text-[10px] text-slate-300 font-medium">
+                        Exibindo parâmetros reais atuais do veículo até carregar o histórico de 30 dias (ou gere um relatório em <strong>Histórico</strong>).
+                      </div>
+                    )}
                   </div>
 
-                  {/* Métricas Telemétricas Reais dos últimos 30 dias */}
+                  {/* Métricas Telemétricas */}
                   <div className="grid grid-cols-4 gap-1.5 text-center text-xs">
                     <div className="bg-red-50 p-2 rounded-xl border border-red-100">
                       <span className="text-[9px] text-red-600 font-bold block leading-tight">Freadas</span>
-                      <span className="font-black text-red-700 text-sm font-mono">{hasMetrics ? harshBraking : '—'}</span>
+                      <span className="font-black text-red-700 text-sm font-mono">{assignedVeh || hasMetrics ? harshBraking : '—'}</span>
                     </div>
 
                     <div className="bg-amber-50 p-2 rounded-xl border border-amber-100">
                       <span className="text-[9px] text-amber-700 font-bold block leading-tight">Curvas</span>
-                      <span className="font-black text-amber-800 text-sm font-mono">{hasMetrics ? sharpTurns : '—'}</span>
+                      <span className="font-black text-amber-800 text-sm font-mono">{assignedVeh || hasMetrics ? sharpTurns : '—'}</span>
                     </div>
 
                     <div className="bg-indigo-50 p-2 rounded-xl border border-indigo-100">
-                      <span className="text-[9px] text-indigo-700 font-bold block leading-tight">Acelerações</span>
-                      <span className="font-black text-indigo-800 text-sm font-mono">{hasMetrics ? harshAccel : '—'}</span>
+                      <span className="text-[9px] text-indigo-700 font-bold block leading-tight">{hasMetrics ? 'Acelerações' : 'Via Atual'}</span>
+                      <span className="font-black text-indigo-800 text-sm font-mono">
+                        {hasMetrics ? harshAccel : (liveRoadLimit ? `${liveRoadLimit}` : '—')}
+                      </span>
                     </div>
 
                     <div className="bg-rose-50 p-2 rounded-xl border border-rose-100" title="Eventos reais acima do limite da via (OpenStreetMap)">
-                      <span className="text-[9px] text-rose-700 font-bold block leading-tight">Excesso Via</span>
-                      <span className="font-black text-rose-800 text-sm font-mono">{hasMetrics ? overspeed : '—'}</span>
+                      <span className="text-[9px] text-rose-700 font-bold block leading-tight">{hasMetrics ? 'Excesso Via' : 'Excesso Agora'}</span>
+                      <span className="font-black text-rose-800 text-sm font-mono">{assignedVeh || hasMetrics ? overspeed : '—'}</span>
                     </div>
                   </div>
                 </div>
@@ -648,8 +826,14 @@ export default function MotoristasModule({
                 <div className="pt-3 border-t border-gray-100 mt-3 flex items-center justify-between gap-2 text-[11px] text-gray-500 flex-wrap">
                   <span>📞 {driver.phoneNumber || 'Sem telefone'}</span>
                   <div className="flex items-center gap-3 font-mono font-bold text-gray-700">
-                    <span title="Tempo ocioso nos últimos 30 dias">⏱ {idleLabel}</span>
-                    <span>{hasMetrics ? `${totalKm.toLocaleString('pt-BR')} km (30d)` : 'Sem KM 30d'}</span>
+                    <span title={hasMetrics ? 'Tempo ocioso no período' : 'Velocidade atual do veículo'}>
+                      {hasMetrics ? `⏱ ${idleLabel}` : `⚡ ${idleLabel}`}
+                    </span>
+                    <span>
+                      {hasMetrics
+                        ? `${totalKm.toLocaleString('pt-BR')} km`
+                        : `${totalKm.toLocaleString('pt-BR')} km hoje`}
+                    </span>
                   </div>
                 </div>
               </div>

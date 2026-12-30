@@ -212,18 +212,79 @@ async function fetchOverpassBatchRoadLimits(
   }
 }
 
+export interface CachedVehicleHistoryMetrics {
+  vehicleId: string;
+  trackerNumber: string;
+  distanceKm: number;
+  movingTimeMs: number;
+  idleTimeMs: number;
+  stoppedTimeMs: number;
+  harshBrakingCount: number;
+  sharpTurnsCount: number;
+  harshAccelCount: number;
+  overspeedCount: number;
+  unverifiedHighSpeedCount: number;
+  ecoScore: number | null;
+  pointsCount: number;
+  periodLabel: string;
+  fromMs: number;
+  toMs: number;
+  isPartialPeriod?: boolean;
+  roadSpeedVerified?: boolean;
+  updatedAt: number;
+}
+
+const VEHICLE_HISTORY_CACHE_KEY = 'gkd_vehicle_history_metrics_v1';
+
+export function saveVehicleHistoryMetricsCache(metrics: CachedVehicleHistoryMetrics): void {
+  try {
+    const raw = localStorage.getItem(VEHICLE_HISTORY_CACHE_KEY);
+    const map: Record<string, CachedVehicleHistoryMetrics> = raw ? JSON.parse(raw) : {};
+    if (metrics.vehicleId) {
+      map[`id:${metrics.vehicleId}`] = metrics;
+    }
+    if (metrics.trackerNumber) {
+      map[`imei:${String(metrics.trackerNumber).trim()}`] = metrics;
+    }
+    localStorage.setItem(VEHICLE_HISTORY_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getVehicleHistoryMetricsCache(
+  vehicleId?: string,
+  trackerNumber?: string
+): CachedVehicleHistoryMetrics | null {
+  try {
+    const raw = localStorage.getItem(VEHICLE_HISTORY_CACHE_KEY);
+    if (!raw) return null;
+    const map: Record<string, CachedVehicleHistoryMetrics> = JSON.parse(raw);
+    const byId = vehicleId ? map[`id:${vehicleId}`] : undefined;
+    const byImei = trackerNumber ? map[`imei:${String(trackerNumber).trim()}`] : undefined;
+    if (byId && byImei) return byId.updatedAt >= byImei.updatedAt ? byId : byImei;
+    return byId || byImei || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolve os limites reais de velocidade das vias (OpenStreetMap `maxspeed` / classificação CTB)
  * para pontos com velocidade >= 35 km/h em um histórico.
  */
 export async function resolveRoadSpeedLimitsForPoints(
   points: RoutePoint[],
-  vehicleType?: string
+  vehicleType?: string,
+  options?: { maxCells?: number; maxNominatimFallback?: number }
 ): Promise<Map<string, RoadSpeedInfo>> {
   const result = new Map<string, RoadSpeedInfo>();
   if (!points || points.length === 0) return result;
 
-  // Identifica apenas células espaciais onde houve velocidade relevante (> 33 km/h)
+  const maxCells = options?.maxCells ?? 72;
+  const maxNominatimFallback = options?.maxNominatimFallback ?? 6;
+
+  // Identifica apenas células espaciais onde houve velocidade relevante (>= 34 km/h)
   const candidates = new Map<string, { key: string; lat: number; lng: number; maxObservedSpeed: number }>();
 
   for (const pt of points) {
@@ -257,10 +318,10 @@ export async function resolveRoadSpeedLimitsForPoints(
 
   // Consulta nuvem OpenStreetMap APENAS no APK nativo (Preview web fica 100% offline)
   if (Capacitor.isNativePlatform() && candidates.size > 0) {
-    // Prioriza pontos com maiores velocidades (limite máximo de 90 células por análise para rapidez)
+    // Prioriza pontos com maiores velocidades
     const prioritized = Array.from(candidates.values())
       .sort((a, b) => b.maxObservedSpeed - a.maxObservedSpeed)
-      .slice(0, 90);
+      .slice(0, maxCells);
 
     await fetchOverpassBatchRoadLimits(prioritized, vehicleType);
 
@@ -271,20 +332,14 @@ export async function resolveRoadSpeedLimitsForPoints(
       }
     }
 
-    // Fallback leve via Nominatim apenas para até 8 segmentos ainda não resolvidos de maior velocidade
-    const stillMissing = prioritized.filter((c) => !result.has(c.key)).slice(0, 8);
+    // Fallback leve via Nominatim apenas para os pontos de maior velocidade ainda não resolvidos
+    const stillMissing = prioritized.filter((c) => !result.has(c.key)).slice(0, maxNominatimFallback);
     for (const c of stillMissing) {
       try {
         const info = await getRealRoadSpeedLimit(c.lat, c.lng, vehicleType);
-        if (info && info.roadName && info.roadName !== 'GPS Desconhecido') {
-          const rawInfo = determineRoadSpeedLimit(info.roadName, undefined, undefined);
-          // Só salva se não for fallback genérico vazio
-          if (info.roadName !== 'Via Urbana') {
-            segmentSpeedCache[c.key] = { ...info };
-            result.set(c.key, info);
-          } else {
-            void rawInfo;
-          }
+        if (info && info.roadName && info.roadName !== 'GPS Desconhecido' && info.roadName !== 'Via Urbana') {
+          segmentSpeedCache[c.key] = { ...info };
+          result.set(c.key, info);
         }
       } catch {
         // ignore

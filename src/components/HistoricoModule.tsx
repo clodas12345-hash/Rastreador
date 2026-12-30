@@ -19,6 +19,7 @@ import autoTable from 'jspdf-autotable';
 import {
   analyzeRouteTelemetry,
   resolveRoadSpeedLimitsForPoints,
+  saveVehicleHistoryMetricsCache,
 } from '../utils/telemetryAnalysis';
 
 interface HistoricoModuleProps {
@@ -463,6 +464,32 @@ export default function HistoricoModule({
         };
 
         setReport(savedRoute);
+
+        // Compartilha os parâmetros reais calculados com o módulo de Motoristas & Eco-Driving
+        const fmtDayBr = (ms: number) => {
+          const d = new Date(ms);
+          return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+        };
+        saveVehicleHistoryMetricsCache({
+          vehicleId: vehicle.id,
+          trackerNumber: imei,
+          distanceKm: analysis.distanceKm,
+          movingTimeMs: analysis.movingTimeMs,
+          idleTimeMs: analysis.idleTimeMs,
+          stoppedTimeMs: analysis.stoppedTimeMs,
+          harshBrakingCount: analysis.harshBrakingCount,
+          sharpTurnsCount: analysis.sharpTurnsCount,
+          harshAccelCount: analysis.harshAccelCount,
+          overspeedCount: analysis.overspeedCount,
+          unverifiedHighSpeedCount: analysis.unverifiedHighSpeedCount,
+          ecoScore: analysis.ecoScore,
+          pointsCount: routePoints.length,
+          periodLabel: `${fmtDayBr(periodStartMs)} a ${fmtDayBr(periodEndMs)}`,
+          fromMs: periodStartMs,
+          toMs: periodEndMs,
+          roadSpeedVerified: !isSmartRoadMode || Boolean(roadSpeedMap && roadSpeedMap.size > 0),
+          updatedAt: Date.now(),
+        });
         
         // Auto-save to Firestore with cleaned data (no undefined fields)
         try {
