@@ -128,6 +128,17 @@ export interface Vehicle {
   settings: VehicleSettings;
 }
 
+export interface OverspeedEvent {
+  startTs: number;
+  endTs: number;
+  durationSec: number;
+  maxSpeed: number;
+  roadLimit: number;
+  roadName: string;
+  lat: number;
+  lng: number;
+}
+
 export interface RouteStats {
   movingTimeMs: number;
   idleTimeMs: number;
@@ -144,6 +155,12 @@ export interface RouteStats {
   sharpTurnsCount?: number;
   harshAccelCount?: number;
   overspeedCount?: number;
+  overspeedEvents?: OverspeedEvent[];
+  verifiedSpeedPointsCount?: number;
+  unverifiedHighSpeedCount?: number;
+  speedLimitMode?: 'road' | 'manual';
+  speedLimitUsed?: number;
+  ecoScore?: number | null;
   firstStartTime?: string;
   lastStopTime?: string;
   totalTripsCount?: number;

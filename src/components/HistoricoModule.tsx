@@ -16,6 +16,10 @@ import {
 } from 'recharts';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import {
+  analyzeRouteTelemetry,
+  resolveRoadSpeedLimitsForPoints,
+} from '../utils/telemetryAnalysis';
 
 interface HistoricoModuleProps {
   vehicles: Vehicle[];
@@ -186,15 +190,15 @@ function getDailyBreakdown(points: RoutePoint[]): DayBreakdownSummary[] {
             const estMoveMs = Math.min(dt, Math.max(10000, Math.round((segDist / avgTravelSpeed) * 3600 * 1000)));
             movingTimeMs += estMoveMs;
             const remainingDt = Math.max(0, dt - estMoveMs);
-            if (pt.ignition) {
+            if (prev.ignition && pt.ignition && remainingDt <= 600000) {
               idleTimeMs += remainingDt;
             } else {
               stoppedTimeMs += remainingDt;
             }
           }
         } else {
-          // Veículo parado (filtra ruído GPS)
-          if (prev.ignition || pt.ignition) {
+          // Veículo parado (filtra ruído GPS e evita inflar ocioso em lacunas sem sinal > 10 min)
+          if (prev.ignition && pt.ignition && dt <= 600000) {
             idleTimeMs += dt;
             if (!firstStartTime) firstStartTime = timeStr;
             lastStopTime = timeStr;
@@ -352,26 +356,6 @@ export default function HistoricoModule({
       showToast('❌ O veículo selecionado não possui IMEI cadastrado.');
       return;
     }
-
-    const sensitivity = vehicle.settings?.sensitivity || 'medium';
-    const configAngle = vehicle.settings?.turningAngle ?? 45;
-
-    let baseMinTurnAngle = configAngle;
-    let baseMinTurnSpeed = 32;
-    let baseMinDrop = 18;
-    let baseMinAccelGain = 16;
-
-    if (sensitivity === 'high') {
-      baseMinTurnAngle = Math.max(20, configAngle - 15);
-      baseMinTurnSpeed = 24;
-      baseMinDrop = 10;
-      baseMinAccelGain = 10;
-    } else if (sensitivity === 'low') {
-      baseMinTurnAngle = configAngle + 15;
-      baseMinTurnSpeed = 40;
-      baseMinDrop = 24;
-      baseMinAccelGain = 22;
-    }
     
     if (!startDate || !endDate) {
       showToast('❌ Por favor, selecione o período completo.');
@@ -413,263 +397,27 @@ export default function HistoricoModule({
         // Ordena cronologicamente os pontos
         routePoints.sort((a, b) => parsePtTimestamp(a.timestamp) - parsePtTimestamp(b.timestamp));
 
-        let dist = 0;
-        let movingTimeMs = 0;
-        let idleTimeMs = 0;
-        let stoppedTimeMs = 0;
-        let maxSpeed = 0;
-        let speedSum = 0;
-        let speedCount = 0;
-
-        let harshBrakingCount = 0;
-        let sharpTurnsCount = 0;
-        let harshAccelCount = 0;
-        let overspeedCount = 0;
-        let microStopsCount = 0;
-        let preciseFidelityCount = 0;
-
-        let lastHarshBrakeTs = 0;
-        let lastSharpTurnTs = 0;
-        let lastHarshAccelTs = 0;
-        let lastOverspeedTs = 0;
-
-        let firstStartTime: string | undefined = undefined;
-        let lastStopTime: string | undefined = undefined;
-
-        // Sensor Aggregates
-        let satSum = 0;
-        let satCount = 0;
-        let minSat = 999;
-        let minAlt = 99999;
-        let maxAlt = -99999;
-
-        // Ajuste de lacunas de borda do período consultado
         const periodStartMs = fromTs * 1000;
         const periodEndMs = Math.min(toTs * 1000, Date.now());
-        const firstPtTs = parsePtTimestamp(routePoints[0].timestamp);
-        const lastPtTs = parsePtTimestamp(routePoints[routePoints.length - 1].timestamp);
+        const isSmartRoadMode = vehicle.settings?.smartSpeedMode !== false;
 
-        if (firstPtTs > periodStartMs) {
-          const leadGap = firstPtTs - periodStartMs;
-          if (routePoints[0].ignition) {
-            idleTimeMs += leadGap;
-          } else {
-            stoppedTimeMs += leadGap;
-          }
-        }
+        // Consulta limites REAIS das vias (OpenStreetMap maxspeed / classificação CTB) quando modo inteligente estiver ativo
+        const roadSpeedMap = isSmartRoadMode
+          ? await resolveRoadSpeedLimitsForPoints(routePoints, vehicle.iconType)
+          : undefined;
 
-        for (let i = 1; i < routePoints.length; i++) {
-          const p1 = routePoints[i - 1];
-          const p2 = routePoints[i];
+        const analysis = analyzeRouteTelemetry({
+          vehicle,
+          points: routePoints,
+          fromTsMs: periodStartMs,
+          toTsMs: periodEndMs,
+          deepScanMode,
+          roadSpeedMap,
+        });
 
-          const t1 = parsePtTimestamp(p1.timestamp);
-          const t2 = parsePtTimestamp(p2.timestamp);
-          const diffMs = Math.max(0, t2 - t1);
-          const diffSec = diffMs / 1000;
+        const avgSatellites = analysis.avgSatellites ?? (vehicle.satellites && vehicle.satellites > 0 ? vehicle.satellites : undefined);
+        const minSatellites = analysis.minSatellites ?? (vehicle.satellites && vehicle.satellites > 0 ? vehicle.satellites : undefined);
 
-          // Distância do segmento
-          const segDist = calculateDistanceKm(p1.lat, p1.lng, p2.lat, p2.lng);
-          const s1 = Math.max(0, p1.speed || 0);
-          const s2 = Math.max(0, p2.speed || 0);
-          const effectiveSpeed = diffSec > 0 ? (segDist / (diffSec / 3600)) : 0; // km/h
-
-          // Movimento real: filtra oscilação de GPS parado (drift)
-          const isRealMovement = (s1 >= 3.0 || s2 >= 3.0 || effectiveSpeed >= 3.0) && (segDist >= 0.015 || effectiveSpeed >= 2.0);
-
-          if (isRealMovement) {
-            dist += segDist;
-
-            // Duração do deslocamento
-            if (diffMs <= 180000) { // Até 3 minutos entre pacotes em trânsito contínuo
-              movingTimeMs += diffMs;
-            } else {
-              // Lacuna longa entre pacotes (ex: veículo parado por horas entre viagens)
-              const avgTravelSpeed = Math.max(s1, s2, effectiveSpeed, 20);
-              const estTravelMs = Math.min(diffMs, Math.max(10000, Math.round((segDist / avgTravelSpeed) * 3600 * 1000)));
-              movingTimeMs += estTravelMs;
-              const remainingGapMs = Math.max(0, diffMs - estTravelMs);
-              if (p2.ignition) {
-                idleTimeMs += remainingGapMs;
-              } else {
-                stoppedTimeMs += remainingGapMs;
-              }
-            }
-
-            if (!firstStartTime && t1 > 0) {
-              const dateObj = new Date(t1);
-              firstStartTime = `${String(dateObj.getDate()).padStart(2, '0')}/${String(dateObj.getMonth() + 1).padStart(2, '0')} ${String(dateObj.getHours()).padStart(2, '0')}:${String(dateObj.getMinutes()).padStart(2, '0')}`;
-            }
-            if (t2 > 0) {
-              const dateObj = new Date(t2);
-              lastStopTime = `${String(dateObj.getDate()).padStart(2, '0')}/${String(dateObj.getMonth() + 1).padStart(2, '0')} ${String(dateObj.getHours()).padStart(2, '0')}:${String(dateObj.getMinutes()).padStart(2, '0')}`;
-            }
-          } else {
-            // Veículo estacionado / parado
-            if (p1.ignition || p2.ignition) {
-              idleTimeMs += diffMs;
-              if (diffSec >= 15 && diffSec <= 300) {
-                microStopsCount++;
-              }
-            } else {
-              stoppedTimeMs += diffMs;
-              if (diffSec >= 15 && diffSec <= 300) {
-                microStopsCount++;
-              }
-            }
-          }
-
-          const currentSpeed = s2;
-          const prevSpeed = s1;
-          if (currentSpeed > maxSpeed && currentSpeed < 220) maxSpeed = currentSpeed;
-          if (isRealMovement && currentSpeed > 0) {
-            speedSum += currentSpeed;
-            speedCount++;
-          }
-
-          // 1. Viradas Bruscas / Curvas Acentuadas (Giroscópio / Bússola & Dinâmica Veicular Real)
-          let headingDiff = 0;
-          if (p2.direction !== undefined && p1.direction !== undefined) {
-            headingDiff = Math.abs(p2.direction - p1.direction);
-            if (headingDiff > 180) headingDiff = 360 - headingDiff;
-          }
-          // Padrão de telemetria automotiva: curva brusca exige velocidade considerável (>= 36 km/h)
-          // com variação angular rápida (>= 50 graus em até 2.5s) e taxa angular acentuada (>= 20°/s)
-          // Isso evita marcar curvas e esquinas urbanas normais a 20 km/h como infração
-          const minTurnAngle = deepScanMode ? Math.max(15, baseMinTurnAngle - 10) : baseMinTurnAngle;
-          const minTurnSpeed = deepScanMode ? Math.max(15, baseMinTurnSpeed - 8) : baseMinTurnSpeed;
-          const turnRate = diffSec > 0 ? headingDiff / diffSec : 0;
-          const isSharpTurnDetected = p2.harshCornering || (
-            currentSpeed >= minTurnSpeed && 
-            headingDiff >= minTurnAngle && 
-            turnRate >= 15 && 
-            diffSec >= 0.5 && 
-            diffSec <= 3.5
-          );
-          if (isSharpTurnDetected && (t2 - lastSharpTurnTs > 12000)) {
-            sharpTurnsCount++;
-            lastSharpTurnTs = t2;
-          }
-
-          // 2. Acelerações Bruscas (Hardware Tracker ou Aumento Súbito de Velocidade)
-          const speedGain = currentSpeed - prevSpeed;
-          const accelRate = diffSec >= 0.5 ? speedGain / diffSec : 0;
-          const minAccelGain = deepScanMode ? Math.max(8, baseMinAccelGain - 6) : baseMinAccelGain;
-          const minAccelRate = deepScanMode ? 4 : 5.5;
-          const isHarshAccelDetected = p2.harshAcceleration || (speedGain >= minAccelGain && (accelRate >= minAccelRate || (diffSec <= 3.5 && diffSec >= 0.5)) && prevSpeed >= 4);
-          if (isHarshAccelDetected && (t2 - lastHarshAccelTs > 10000)) {
-            harshAccelCount++;
-            lastHarshAccelTs = t2;
-          }
-
-          // 3. Frenagem Brusca (Hardware Tracker ou Queda Súbita)
-          const speedDrop = prevSpeed - currentSpeed;
-          const decelRate = diffSec >= 0.5 ? speedDrop / diffSec : 0;
-          const minDrop = deepScanMode ? Math.max(8, baseMinDrop - 6) : baseMinDrop;
-          const minDecelRate = deepScanMode ? 6 : 7.5;
-          const isHarshBrakeDetected = p2.harshBraking || (prevSpeed >= 20 && speedDrop >= minDrop && (decelRate >= minDecelRate || (speedDrop >= (minDrop - 2) && diffSec <= 3.5 && diffSec >= 0.5)));
-          if (isHarshBrakeDetected && (t2 - lastHarshBrakeTs > 10000)) {
-            harshBrakingCount++;
-            lastHarshBrakeTs = t2;
-          }
-
-          // 4. Excesso de velocidade (> limite do veículo ou > 85 km/h)
-          const configuredSpeedLimit = vehicle.settings?.speedLimit || 85;
-          if (currentSpeed > configuredSpeedLimit && (t2 - lastOverspeedTs > 30000)) {
-            overspeedCount++;
-            lastOverspeedTs = t2;
-          }
-        }
-
-        if (lastPtTs < periodEndMs) {
-          const tailGap = periodEndMs - lastPtTs;
-          if (routePoints[routePoints.length - 1].ignition) {
-            idleTimeMs += tailGap;
-          } else {
-            stoppedTimeMs += tailGap;
-          }
-        }
-
-        // Análise de Bateria, Satélites e Altitude
-        let minBatVolt = 999;
-        let maxBatVolt = 0;
-        let batVoltSum = 0;
-        let batVoltCount = 0;
-        let batteryDrainMinutes = 0;
-
-        for (let i = 0; i < routePoints.length; i++) {
-          const pt = routePoints[i];
-          
-          // Bateria
-          const volt = pt.batteryVoltage;
-          if (typeof volt === 'number' && volt >= 8 && volt <= 32) {
-            if (volt < minBatVolt) minBatVolt = volt;
-            if (volt > maxBatVolt) maxBatVolt = volt;
-            batVoltSum += volt;
-            batVoltCount++;
-          }
-
-          // Satélites
-          if (typeof pt.satellites === 'number' && pt.satellites > 0 && pt.satellites <= 40) {
-            satSum += pt.satellites;
-            satCount++;
-            if (pt.satellites < minSat) minSat = pt.satellites;
-          }
-
-          if ((pt.hdop || 1) <= 1.5 && (pt.satellites || 10) >= 10) {
-            preciseFidelityCount++;
-          }
-
-          // Altitude
-          if (typeof pt.altitude === 'number' && pt.altitude > -500 && pt.altitude < 9000) {
-            if (pt.altitude < minAlt) minAlt = pt.altitude;
-            if (pt.altitude > maxAlt) maxAlt = pt.altitude;
-          }
-          
-          if (i > 0) {
-            const pPrev = routePoints[i - 1];
-            const t1 = parsePtTimestamp(pPrev.timestamp);
-            const t2 = parsePtTimestamp(pt.timestamp);
-            const dMs = Math.abs(t2 - t1);
-            
-            if (pPrev.ignition && (pPrev.speed || 0) <= 2 && (pPrev.batteryVoltage ? pPrev.batteryVoltage < 12.6 : true)) {
-              if (dMs > 0 && dMs < 1000 * 60 * 60) {
-                batteryDrainMinutes += Math.round(dMs / 60000);
-              }
-            }
-          }
-        }
-
-        const avgBatVolt = batVoltCount > 0 ? Number((batVoltSum / batVoltCount).toFixed(1)) : undefined;
-        const finalMinVolt = minBatVolt < 999 ? Number(minBatVolt.toFixed(1)) : undefined;
-        const finalMaxVolt = maxBatVolt > 0 ? Number(maxBatVolt.toFixed(1)) : undefined;
-
-        let batteryHealthStatus: 'Excelente' | 'Normal' | 'Atenção' | 'Crítica' = 'Normal';
-        if (finalMinVolt !== undefined) {
-          if (finalMinVolt >= 12.4 && (finalMaxVolt || 0) >= 13.5) {
-            batteryHealthStatus = 'Excelente';
-          } else if (finalMinVolt >= 11.9) {
-            batteryHealthStatus = 'Normal';
-          } else if (finalMinVolt >= 11.4) {
-            batteryHealthStatus = 'Atenção';
-          } else {
-            batteryHealthStatus = 'Crítica';
-          }
-        }
-
-        const batteryDrainAlert = batteryDrainMinutes >= 5 || (finalMinVolt !== undefined && finalMinVolt < 11.8);
-        const calculatedAvg = movingTimeMs > 0 ? (dist / (movingTimeMs / 3600000)) : 0;
-        const avgSpeed = calculatedAvg > 0 ? Math.min(calculatedAvg, maxSpeed || 120) : (speedCount > 0 ? speedSum / speedCount : 0);
-
-        // Estimativa de Combustível Gasto (km rodados / 10.5km/l + 0.9L/h de ocioso)
-        const idleHours = idleTimeMs / 3600000;
-        const estimatedFuelLiters = Number(((dist / 10.5) + (idleHours * 0.9)).toFixed(1));
-
-        const avgSatellites = satCount > 0 ? Math.round(satSum / satCount) : (vehicle.satellites && vehicle.satellites > 0 ? vehicle.satellites : undefined);
-        const minSatellites = minSat < 999 ? minSat : (vehicle.satellites && vehicle.satellites > 0 ? vehicle.satellites : undefined);
-        const finalMinAlt = minAlt < 99999 ? Math.round(minAlt) : undefined;
-        const finalMaxAlt = maxAlt > -99999 ? Math.round(maxAlt) : undefined;
-        const gpsSignalFidelity = routePoints.length > 0 ? Math.round((preciseFidelityCount / routePoints.length) * 100) : 100;
-        
         const savedRoute: SavedRoute = {
           id: `flespi-history-${imei}-${fromTs}-${toTs}`,
           name: `Período de ${periodLabel}`,
@@ -677,34 +425,40 @@ export default function HistoricoModule({
           vehicleName: vehicle.name,
           points: routePoints,
           createdAt: new Date().toISOString(),
-          distanceKm: Number(dist.toFixed(1)),
+          distanceKm: analysis.distanceKm,
           stats: {
-            movingTimeMs,
-            idleTimeMs,
-            stoppedTimeMs,
-            maxSpeed: Number(maxSpeed.toFixed(1)),
-            avgSpeed: Number(avgSpeed.toFixed(1)),
-            minBatteryVoltage: finalMinVolt,
-            maxBatteryVoltage: finalMaxVolt,
-            avgBatteryVoltage: avgBatVolt,
-            batteryDrainAlert,
-            batteryDrainMinutes,
-            batteryHealthStatus,
-            harshBrakingCount,
-            sharpTurnsCount,
-            harshAccelCount,
-            overspeedCount,
-            firstStartTime: firstStartTime || formatStartBr,
-            lastStopTime: lastStopTime || formatEndBr,
+            movingTimeMs: analysis.movingTimeMs,
+            idleTimeMs: analysis.idleTimeMs,
+            stoppedTimeMs: analysis.stoppedTimeMs,
+            maxSpeed: analysis.maxSpeed,
+            avgSpeed: analysis.avgSpeed,
+            minBatteryVoltage: analysis.minBatteryVoltage,
+            maxBatteryVoltage: analysis.maxBatteryVoltage,
+            avgBatteryVoltage: analysis.avgBatteryVoltage,
+            batteryDrainAlert: analysis.batteryDrainAlert,
+            batteryDrainMinutes: analysis.batteryDrainMinutes,
+            batteryHealthStatus: analysis.batteryHealthStatus,
+            harshBrakingCount: analysis.harshBrakingCount,
+            sharpTurnsCount: analysis.sharpTurnsCount,
+            harshAccelCount: analysis.harshAccelCount,
+            overspeedCount: analysis.overspeedCount,
+            overspeedEvents: analysis.overspeedEvents,
+            verifiedSpeedPointsCount: analysis.verifiedSpeedPointsCount,
+            unverifiedHighSpeedCount: analysis.unverifiedHighSpeedCount,
+            speedLimitMode: isSmartRoadMode ? 'road' : 'manual',
+            speedLimitUsed: isSmartRoadMode ? undefined : (vehicle.settings?.speedLimit || undefined),
+            ecoScore: analysis.ecoScore,
+            firstStartTime: analysis.firstStartTime || formatStartBr,
+            lastStopTime: analysis.lastStopTime || formatEndBr,
             avgSatellites,
             minSatellites,
-            minAltitude: finalMinAlt,
-            maxAltitude: finalMaxAlt,
-            fuelConsumedLiters: estimatedFuelLiters,
+            minAltitude: analysis.minAltitude,
+            maxAltitude: analysis.maxAltitude,
+            fuelConsumedLiters: analysis.fuelConsumedLiters,
             deepScan: deepScanMode,
             rawPacketsCount: routePoints.length,
-            microStopsCount,
-            gpsSignalFidelity
+            microStopsCount: analysis.microStopsCount,
+            gpsSignalFidelity: analysis.gpsSignalFidelity
           }
         };
 
@@ -713,7 +467,16 @@ export default function HistoricoModule({
         // Auto-save to Firestore with cleaned data (no undefined fields)
         try {
           const { id, ...routeWithoutId } = savedRoute;
-          const cleanedPayload = cleanFirestoreData(routeWithoutId);
+          const payloadForDb = {
+            ...routeWithoutId,
+            stats: routeWithoutId.stats
+              ? {
+                  ...routeWithoutId.stats,
+                  overspeedEvents: (routeWithoutId.stats.overspeedEvents || []).slice(0, 100),
+                }
+              : undefined,
+          };
+          const cleanedPayload = cleanFirestoreData(payloadForDb);
           await safeAddDoc(collection(db, 'trajetos'), cleanedPayload);
         } catch (err) {
           console.error("Erro ao salvar trajeto automaticamente:", err);
@@ -1079,11 +842,17 @@ export default function HistoricoModule({
       doc.setTextColor(15, 23, 42);
       doc.text(`${sectionNumDriving}. SENSORES DE DIREÇÃO & COMPORTAMENTO DE CONDUÇÃO (ECO-DRIVING)`, 14, currentY2);
 
+      const speedLimitLabel =
+        report.stats?.speedLimitMode === 'manual' && report.stats?.speedLimitUsed
+          ? `Excesso de Velocidade (> ${report.stats.speedLimitUsed} km/h configurado)`
+          : 'Excesso de Velocidade (Acima do Limite Real da Via)';
+
       const drivingBehavior = [
         ['Viradas Bruscas / Curvas Acentuadas (Giroscópio)', `${report.stats?.sharpTurnsCount || 0} evento(s)`],
         ['Acelerações Bruscas (Acelerômetro / Inércia)', `${report.stats?.harshAccelCount || 0} evento(s)`],
         ['Frenagens Bruscas Registradas', `${report.stats?.harshBrakingCount || 0} evento(s)`],
-        ['Excesso de Velocidade Regulamentar (> 85 km/h)', `${report.stats?.overspeedCount || 0} evento(s)`]
+        [speedLimitLabel, `${report.stats?.overspeedCount || 0} evento(s) contínuo(s)`],
+        ['Nota Eco-Driving do Período', report.stats?.ecoScore != null ? `${report.stats.ecoScore} / 100` : 'Sem dados']
       ];
 
       runTable({
@@ -1547,21 +1316,61 @@ export default function HistoricoModule({
                   <span className={`text-xl font-black ${(report.stats?.harshBrakingCount || 0) > 0 ? 'text-amber-700' : 'text-gray-800'}`}>
                     {report.stats?.harshBrakingCount || 0}
                   </span>
-                  <span className="text-[9px] text-amber-600 font-medium mt-0.5">Deceleração rápida</span>
+                  <span className="text-[9px] text-amber-600 font-medium mt-0.5">Desaceleração rápida</span>
                 </div>
 
-                {/* 4. Excesso de Velocidade */}
+                {/* 4. Excesso de Velocidade (Limite real da via) */}
                 <div className="border border-rose-100 rounded-xl p-3.5 bg-rose-50/50 flex flex-col justify-center items-center">
                   <div className="flex items-center gap-1.5 mb-1">
                     <AlertOctagon className="w-3.5 h-3.5 text-rose-600" />
-                    <span className="text-[11px] text-rose-900 font-bold uppercase">Excesso &gt;85km/h</span>
+                    <span className="text-[11px] text-rose-900 font-bold uppercase text-center leading-tight">
+                      {report.stats?.speedLimitMode === 'manual' && report.stats?.speedLimitUsed
+                        ? `Excesso >${report.stats.speedLimitUsed}km/h`
+                        : 'Excesso na Via'}
+                    </span>
                   </div>
                   <span className={`text-xl font-black ${(report.stats?.overspeedCount || 0) > 0 ? 'text-rose-700' : 'text-gray-800'}`}>
                     {report.stats?.overspeedCount || 0}
                   </span>
-                  <span className="text-[9px] text-rose-600 font-medium mt-0.5">Alertas de limite</span>
+                  <span className="text-[9px] text-rose-600 font-medium mt-0.5 text-center leading-tight">
+                    {report.stats?.speedLimitMode === 'manual'
+                      ? 'Limite configurado'
+                      : 'Limite real da via (OSM)'}
+                  </span>
                 </div>
               </div>
+
+              {/* Detalhamento real dos excessos acima do limite da via */}
+              {report.stats?.overspeedEvents && report.stats.overspeedEvents.length > 0 && (
+                <div className="mt-3 bg-rose-50/40 border border-rose-100 rounded-xl p-3">
+                  <div className="text-[11px] font-bold text-rose-900 uppercase mb-2 flex items-center justify-between gap-2">
+                    <span>Últimos excessos confirmados na via</span>
+                    <span className="text-[10px] font-mono text-rose-700">
+                      {report.stats.overspeedEvents.length} evento(s) contínuo(s)
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {report.stats.overspeedEvents.slice(0, 12).map((ev, idx) => {
+                      const dt = ev.startTs ? new Date(ev.startTs) : null;
+                      const when = dt
+                        ? `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`
+                        : '--';
+                      return (
+                        <div key={idx} className="flex items-center justify-between gap-2 text-[11px] bg-white px-2.5 py-1.5 rounded-lg border border-rose-100">
+                          <div className="min-w-0">
+                            <span className="font-bold text-gray-800 block truncate">{ev.roadName || 'Via identificada'}</span>
+                            <span className="text-[10px] text-gray-500 font-mono">{when}{ev.durationSec > 0 ? ` • ${ev.durationSec}s` : ''}</span>
+                          </div>
+                          <div className="text-right shrink-0 font-mono">
+                            <span className="font-black text-rose-700">{ev.maxSpeed} km/h</span>
+                            <span className="text-[10px] text-gray-500 block">Via: {ev.roadLimit} km/h</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* SENSORES DE HARDWARE: SATÉLITES, ALTITUDE E COMBUSTÍVEL */}

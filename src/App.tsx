@@ -479,11 +479,11 @@ export const generateFallbackRoutePoints = (fromTimestamp: number, toTimestamp: 
 
 export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, toTimestamp: number, deepScan: boolean = false): Promise<RoutePoint[] | null> => {
   if (!Capacitor.isNativePlatform()) {
-    return generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+    return [];
   }
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
 
     const devRes = await fetch(`https://flespi.io/gw/devices/all`, {
       headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` },
@@ -492,21 +492,21 @@ export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, to
     clearTimeout(timeoutId);
 
     const devData = await devRes.json();
-    if (!devData || !devData.result) {
-      return generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+    if (!devData || !devData.result || !Array.isArray(devData.result)) {
+      return [];
     }
     
     const device = devData.result.find((d: any) => String(d.configuration?.ident) === String(imei) || String(d.id) === String(imei));
-    const targetDevId = device ? device.id : devData.result[0]?.id;
-    if (!targetDevId) {
-      return generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+    if (!device) {
+      return [];
     }
+    const targetDevId = device.id;
     
     const queryData = encodeURIComponent(JSON.stringify({from: fromTimestamp, to: toTimestamp}));
     const endpoint = `https://flespi.io/gw/devices/${targetDevId}/messages?data=${queryData}&limit=50000`;
 
     const msgController = new AbortController();
-    const msgTimeoutId = setTimeout(() => msgController.abort(), 10000);
+    const msgTimeoutId = setTimeout(() => msgController.abort(), 15000);
 
     const msgRes = await fetch(endpoint, {
       headers: { 'Authorization': `FlespiToken ${FLESPI_TOKEN}` },
@@ -516,7 +516,7 @@ export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, to
 
     const msgData = await msgRes.json();
     if (!msgData || !msgData.result || msgData.result.length === 0) {
-      return generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+      return [];
     }
     
     let routePoints: RoutePoint[] = [];
@@ -567,7 +567,7 @@ export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, to
     routePoints.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
     
     if (deepScan) {
-      return routePoints.length > 0 ? routePoints : generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+      return routePoints;
     }
 
     const refinedPoints: RoutePoint[] = [];
@@ -584,10 +584,10 @@ export const fetchFlespiHistory = async (imei: string, fromTimestamp: number, to
       }
     }
     
-    return refinedPoints.length > 0 ? refinedPoints : generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+    return refinedPoints;
   } catch (error) {
-    console.warn("Flespi history fetch timeout or error, using simulated robust trajectory points:", error);
-    return generateFallbackRoutePoints(fromTimestamp, toTimestamp);
+    console.warn("Flespi history fetch error:", error);
+    return null;
   }
 };
 import {playAlarmSound, startLoopingAlarmSound, stopAlarmSound, unlockAudio, isAlarmPlaying} from './lib/audioService';
@@ -3212,13 +3212,21 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
                   lng: realLng
                 });
             }
-            // Alerta de Excesso de Velocidade
-            const activeSpeedLimit = v.settings?.smartSpeedMode ? (v.settings?.detectedRoadSpeed || 60) : (v.settings?.speedLimit || 60);
-            if (realSpeed > activeSpeedLimit && (v.speed || 0) <= activeSpeedLimit) {
+            // Alerta de Excesso de Velocidade (respeita o limite real da via atual)
+            const freshRoadInfo = getCachedRoadSpeed(realLat, realLng, v.iconType);
+            const isSmartMode = v.settings?.smartSpeedMode !== false;
+            const activeSpeedLimit = isSmartMode
+              ? (freshRoadInfo?.speedLimit || null)
+              : (v.settings?.speedLimit || null);
+            if (
+              activeSpeedLimit !== null &&
+              realSpeed > activeSpeedLimit + 3 &&
+              (v.speed || 0) <= activeSpeedLimit + 3
+            ) {
               if (isAlarmAllowed(v, 'velocidade', v.settings?.speedNotify !== false)) {
                 addNotification({
                   title: '⚡ Excesso de Velocidade Detectado',
-                  message: `O veículo ${v.name} atingiu ${realSpeed} km/h (Limite configurado: ${activeSpeedLimit} km/h).`,
+                  message: `O veículo ${v.name} atingiu ${realSpeed} km/h (Limite real da via${freshRoadInfo?.roadName ? `: ${freshRoadInfo.roadName}` : ''}: ${activeSpeedLimit} km/h).`,
                   type: 'speed',
                   severity: 'warning',
                   vehicleId: v.id,
@@ -4534,6 +4542,7 @@ function AppContent({showToast, sidebarOpen, setSidebarOpen, activeModule, setAc
             {activeModule === 'motoristas' && (
               <MotoristasModule
                 vehicles={vehicles}
+                fetchFlespiHistory={fetchFlespiHistory}
                 onUpdateVehicle={handleUpdateVehicle}
                 onBackToMap={() => setActiveModule('rastreamento')}
                 showToast={showToast}
